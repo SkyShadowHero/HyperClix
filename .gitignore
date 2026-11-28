@@ -1,0 +1,25 @@
+# Local scratch files and build artifacts.
+artifacts/
+captures/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+build/
+dist/
+
+# Account credentials and local configuration.
+.env
+.env.*
+!.env.example
+local-config.json
+
+# Rust build output and runtime screenshots.
+target/
+
+# Frontend dependencies, build output, and Tauri generated schemas.
+ui/node_modules/
+ui/dist/
+ui/*.tsbuildinfo
+crates/hyperclix-ui/gen/schemas/

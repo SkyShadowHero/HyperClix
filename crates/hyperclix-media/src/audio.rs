@@ -1,0 +1,489 @@
+//! Audio decode/resample, ALSA output and per-stream gain/focus.
+use super::{Control, audio_queue, decode::send_decoder_packet};
+use crate::Result;
+use anyhow::{Context, ensure};
+use ffmpeg_next as av;
+use std::{
+    path::PathBuf,
+    sync::{Arc, atomic::Ordering},
+    time::Duration,
+};
+
+pub(super) const AUDIO_RATE: u32 = 48000;
+const GAIN_RAMP_FRAMES: usize = 64;
+
+pub(super) struct AudioDecoder {
+    decoder: av::codec::decoder::Audio,
+    frame: av::frame::Audio,
+    resampler: Option<(
+        (av::format::Sample, av::ChannelLayout, u32),
+        av::software::resampling::Context,
+    )>,
+    base: f64,
+    output: audio_queue::Sender,
+    control: Arc<Control>,
+    last_packet_pts: Option<f64>,
+    first_frame_logged: bool,
+    dropped_audio_logged: bool,
+}
+
+impl AudioDecoder {
+    pub(super) fn new(
+        parameters: av::codec::Parameters,
+        base: f64,
+        output: audio_queue::Sender,
+        control: Arc<Control>,
+    ) -> Result<Self> {
+        let decoder = av::codec::context::Context::from_parameters(parameters)?
+            .decoder()
+            .audio()?;
+        tracing::info!(
+            "[media={:p}] audio_decoder={:p}",
+            Arc::as_ptr(&control),
+            unsafe { decoder.as_ptr() }
+        );
+        Ok(Self {
+            decoder,
+            frame: av::frame::Audio::empty(),
+            resampler: None,
+            base,
+            output,
+            control,
+            last_packet_pts: None,
+            first_frame_logged: false,
+            dropped_audio_logged: false,
+        })
+    }
+
+    pub(super) fn decode_packet(&mut self, packet: Option<&av::Packet>) -> Result<()> {
+        if let Some(pts) = packet
+            .and_then(av::Packet::pts)
+            .map(|p| p as f64 * self.base)
+            && let Some(previous) = self.last_packet_pts.replace(pts)
+            && (pts - previous).abs() > 1.0
+        {
+            tracing::debug!(
+                "[media={:p}] audio source PTS jump: {previous:.6}s -> {pts:.6}s",
+                Arc::as_ptr(&self.control)
+            );
+        }
+        loop {
+            let accepted = match send_decoder_packet(&mut self.decoder, packet) {
+                Ok(accepted) => accepted,
+                Err(av::Error::InvalidData) if packet.is_some() => {
+                    tracing::debug!(
+                        "[media={:p}] discarded invalid compressed audio during send_packet",
+                        Arc::as_ptr(&self.control)
+                    );
+                    true
+                }
+                Err(error) => return Err(error.into()),
+            };
+            let mut received = 0;
+            loop {
+                match self.decoder.receive_frame(&mut self.frame) {
+                    Ok(()) => received += 1,
+                    Err(av::Error::Eof) => break,
+                    Err(av::Error::Other { errno }) if errno == libc::EAGAIN => break,
+                    Err(av::Error::InvalidData) => {
+                        tracing::debug!(
+                            "[media={:p}] discarded invalid compressed audio during receive_frame",
+                            Arc::as_ptr(&self.control)
+                        );
+                        received += 1;
+                        continue;
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+                let channel_layout = if self.frame.channel_layout().is_empty() {
+                    av::ChannelLayout::default(i32::from(self.frame.channels()).max(1))
+                } else {
+                    self.frame.channel_layout()
+                };
+                let input_rate = self.frame.rate().max(1);
+                let input_spec = (self.frame.format(), channel_layout, input_rate);
+                if !self.first_frame_logged {
+                    self.first_frame_logged = true;
+                    tracing::info!(
+                        "[media={:p}] first decoded audio: fmt={:?} ch={} layout={:?} rate={} samples={}",
+                        Arc::as_ptr(&self.control),
+                        input_spec.0,
+                        self.frame.channels(),
+                        input_spec.1,
+                        input_spec.2,
+                        self.frame.samples()
+                    );
+                }
+                if self
+                    .resampler
+                    .as_ref()
+                    .is_none_or(|(spec, _)| *spec != input_spec)
+                {
+                    self.resampler = Some((
+                        input_spec,
+                        av::software::resampling::Context::get(
+                            input_spec.0,
+                            input_spec.1,
+                            input_spec.2,
+                            av::format::Sample::I16(av::format::sample::Type::Packed),
+                            av::ChannelLayout::STEREO,
+                            AUDIO_RATE,
+                        )?,
+                    ));
+                }
+                let out_capacity = ((self.frame.samples() as u64)
+                    .saturating_mul(u64::from(AUDIO_RATE))
+                    .div_ceil(u64::from(input_rate)) as usize)
+                    .saturating_add(64);
+                let mut pcm = av::frame::Audio::new(
+                    av::format::Sample::I16(av::format::sample::Type::Packed),
+                    out_capacity,
+                    av::ChannelLayout::STEREO,
+                );
+                self.resampler
+                    .as_mut()
+                    .unwrap()
+                    .1
+                    .run(&self.frame, &mut pcm)?;
+                let raw = pcm.data(0);
+                let byte_len = pcm.samples().saturating_mul(4).min(raw.len());
+                let samples: Vec<i16> = raw[..byte_len]
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|b| i16::from_ne_bytes([b[0], b[1]]))
+                    .collect();
+                if samples.is_empty() {
+                    continue;
+                }
+                let discarded = self
+                    .output
+                    .send(AudioChunk { samples })
+                    .context("audio output stopped")?;
+                if discarded && !self.dropped_audio_logged {
+                    self.dropped_audio_logged = true;
+                    tracing::info!(
+                        "[media={:p}] live audio queue full: discarding oldest PCM to keep playback current",
+                        Arc::as_ptr(&self.control)
+                    );
+                }
+            }
+            if accepted {
+                return Ok(());
+            }
+            ensure!(received > 0, "Audio decoder returned EAGAIN without output");
+        }
+    }
+}
+
+pub(super) struct AudioChunk {
+    pub(super) samples: Vec<i16>,
+}
+
+/// Perceptual quadratic volume taper matching mobile media steps:
+/// 100% -> 1.0, 50% -> 0.25 (-12 dB), 0% -> silence.
+fn gain_basis_to_scale(gain_basis_points: u32, muted: bool) -> f64 {
+    if muted {
+        return 0.0;
+    }
+    let clamped = gain_basis_points.min(10000);
+    if clamped == 0 {
+        0.0
+    } else if clamped >= 10000 {
+        1.0
+    } else {
+        let normalized = f64::from(clamped) / 10000.0;
+        normalized * normalized
+    }
+}
+
+/// Apply volume/mute gain to interleaved stereo S16 PCM with a brief linear ramp
+/// on gain transitions so volume steps and mute toggles never click or pop.
+fn apply_gain_ramp(samples: &mut [i16], current_scale: &mut f64, target_scale: f64) {
+    let start_scale = *current_scale;
+    let delta = target_scale - start_scale;
+    if delta.abs() < 1e-6 {
+        *current_scale = target_scale;
+        if target_scale <= 0.0 {
+            samples.fill(0);
+        } else if target_scale < 1.0 {
+            for sample in samples {
+                *sample = (f64::from(*sample) * target_scale)
+                    .round()
+                    .clamp(f64::from(i16::MIN), f64::from(i16::MAX))
+                    as i16;
+            }
+        }
+        return;
+    }
+    let total_frames = samples.len() / 2;
+    let ramp_frames = total_frames.min(GAIN_RAMP_FRAMES);
+    for frame in 0..total_frames {
+        let scale = if frame < ramp_frames {
+            start_scale + delta * ((frame + 1) as f64 / ramp_frames as f64)
+        } else {
+            target_scale
+        };
+        let idx = frame * 2;
+        samples[idx] = (f64::from(samples[idx]) * scale)
+            .round()
+            .clamp(f64::from(i16::MIN), f64::from(i16::MAX)) as i16;
+        samples[idx + 1] = (f64::from(samples[idx + 1]) * scale)
+            .round()
+            .clamp(f64::from(i16::MIN), f64::from(i16::MAX)) as i16;
+    }
+    *current_scale = target_scale;
+}
+
+/// Use the active desktop server without depending on the system's ALSA
+/// `default` alias. Explicit ALSA device names are passed through unchanged.
+fn resolve_audio_device(requested: &str) -> String {
+    let requested = requested.trim();
+    if !requested.is_empty() && requested != "auto" {
+        return requested.to_owned();
+    }
+    if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from) {
+        if runtime.join("pipewire-0").exists() {
+            return "pipewire".into();
+        }
+        if runtime.join("pulse/native").exists() {
+            return "pulse".into();
+        }
+    }
+    "default".into()
+}
+
+pub(super) fn audio_playback(
+    rx: &audio_queue::Receiver,
+    device: &str,
+    control: &Arc<Control>,
+) -> Result<()> {
+    use alsa::{
+        Direction, ValueOr,
+        pcm::{Access, Format, HwParams, PCM},
+    };
+    let device = resolve_audio_device(device);
+    let pcm = PCM::new(&device, Direction::Playback, false)
+        .with_context(|| format!("open audio device {device}"))?;
+    let (output_rate, buffer_frames, period_frames) = {
+        let hw = HwParams::any(&pcm)?;
+        hw.set_channels(2)?;
+        hw.set_rate(AUDIO_RATE, ValueOr::Nearest)?;
+        hw.set_format(Format::s16())?;
+        hw.set_access(Access::RWInterleaved)?;
+        // 20ms period aligns cleanly with 48kHz AAC frames (21.3ms); 160ms buffer
+        // absorbs PipeWire scheduling and Wi-Fi jitter without EPIPE underrun storms.
+        let _ = hw.set_period_time_near(20_000, ValueOr::Nearest);
+        hw.set_buffer_time_near(160_000, ValueOr::Nearest)?;
+        pcm.hw_params(&hw)?;
+        let rate = hw.get_rate()?;
+        let buffer = hw.get_buffer_size().unwrap_or(0);
+        let period = hw.get_period_size().unwrap_or(0);
+        (rate, buffer, period)
+    };
+    // Pre-buffer ~60ms (~3 AAC frames) before playback starts or resumes after an
+    // underrun so a single jittery packet never triggers a continuous underrun cascade.
+    let mut start_threshold_applied = None;
+    if buffer_frames > 0
+        && let Ok(sw) = pcm.sw_params_current()
+    {
+        let min_start = period_frames.max(1);
+        let max_start = ((buffer_frames * 3) / 4).max(min_start);
+        let target_start = (i64::from(output_rate) * 60 / 1000).clamp(min_start, max_start);
+        if sw.set_start_threshold(target_start).is_ok() && pcm.sw_params(&sw).is_ok() {
+            start_threshold_applied = Some(target_start);
+        }
+    }
+    tracing::info!(
+        "[media={:p}] audio output ready: device={device} rate={output_rate} buffer_frames={buffer_frames} period_frames={period_frames} start_threshold={start_threshold_applied:?}",
+        Arc::as_ptr(control)
+    );
+
+    let io = pcm.io_i16()?;
+    let mut current_scale = gain_basis_to_scale(
+        control.gain_basis_points.load(Ordering::Acquire),
+        control.focus_muted.load(Ordering::Acquire),
+    );
+    while let Some(mut chunk) = rx.recv() {
+        if control.stopped.load(Ordering::Acquire) {
+            break;
+        }
+        let target_scale = gain_basis_to_scale(
+            control.gain_basis_points.load(Ordering::Acquire),
+            control.focus_muted.load(Ordering::Acquire),
+        );
+        apply_gain_ramp(&mut chunk.samples, &mut current_scale, target_scale);
+
+        let mut offset = 0;
+        let mut zero_writes = 0u32;
+        while offset < chunk.samples.len() {
+            if control.stopped.load(Ordering::Acquire) {
+                break;
+            }
+            match io.writei(&chunk.samples[offset..]) {
+                Ok(0) => {
+                    zero_writes += 1;
+                    std::thread::sleep(Duration::from_millis(5));
+                    if zero_writes >= 20 {
+                        tracing::warn!(
+                            "[media={:p}] ALSA writei returned 0 frames {zero_writes} times; preparing PCM and skipping stalled tail",
+                            Arc::as_ptr(control)
+                        );
+                        let _ = pcm.prepare();
+                        break;
+                    }
+                }
+                Ok(frames) => {
+                    zero_writes = 0;
+                    offset += frames * 2;
+                }
+                Err(e) => {
+                    zero_writes = 0;
+                    pcm.try_recover(e, true)?;
+                    tracing::debug!(
+                        "[media={:p}] audio output recovered: {e}",
+                        Arc::as_ptr(control)
+                    );
+                }
+            }
+        }
+        if control.stopped.load(Ordering::Acquire) {
+            break;
+        }
+        let delay_frames = match pcm.delay() {
+            Ok(frames) => frames.max(0),
+            Err(e) if matches!(e.errno(), libc::EPIPE | libc::ESTRPIPE) => {
+                if let Err(rec_err) = pcm.try_recover(e, true) {
+                    tracing::warn!(
+                        "[media={:p}] audio delay recovery failed: {rec_err}",
+                        Arc::as_ptr(control)
+                    );
+                    0
+                } else {
+                    tracing::debug!(
+                        "[media={:p}] audio output recovered on delay: {e}",
+                        Arc::as_ptr(control)
+                    );
+                    pcm.delay().unwrap_or(0).max(0)
+                }
+            }
+            Err(e) => {
+                tracing::warn!(
+                    "[media={:p}] audio delay query failed ({e}); assuming 0 delay",
+                    Arc::as_ptr(control)
+                );
+                0
+            }
+        };
+        let queued = delay_frames as f64 / f64::from(output_rate.max(1));
+        control.shared.lock().unwrap().stats.audio_output_delay_ms = Some(queued * 1000.0);
+    }
+    if control.stopped.load(Ordering::Acquire) {
+        pcm.drop()?;
+    } else {
+        pcm.drain()?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gain_taper_maps_endpoints_and_midpoint() {
+        assert_eq!(gain_basis_to_scale(0, false), 0.0);
+        assert_eq!(gain_basis_to_scale(10000, false), 1.0);
+        assert_eq!(gain_basis_to_scale(15000, false), 1.0);
+        assert_eq!(gain_basis_to_scale(10000, true), 0.0);
+        assert!((gain_basis_to_scale(5000, false) - 0.25).abs() < 1e-9);
+    }
+
+    #[test]
+    fn gain_ramp_transitions_smoothly_and_reaches_target() {
+        let mut samples = vec![10000i16; 200]; // 100 stereo frames
+        let mut cur = 1.0;
+        apply_gain_ramp(&mut samples, &mut cur, 0.25);
+        assert!((cur - 0.25).abs() < 1e-9);
+        // First frame should be just below 10000 (not an abrupt jump to 2500)
+        assert!(samples[0] > 9000 && samples[0] < 10000);
+        // After the 64-frame ramp, frames hold steady at target 2500
+        assert_eq!(samples[198], 2500);
+        assert_eq!(samples[199], 2500);
+
+        // Next chunk at constant 0.0 mutes cleanly
+        apply_gain_ramp(&mut samples, &mut cur, 0.0);
+        assert_eq!(cur, 0.0);
+        assert_eq!(samples[198], 0);
+        assert_eq!(samples[199], 0);
+    }
+
+    #[test]
+    fn swresample_converts_fltp_to_packed_s16_at_48k_and_44k1() {
+        av::init().unwrap();
+        for input_rate in [48000u32, 44100u32] {
+            let mut resampler = av::software::resampling::Context::get(
+                av::format::Sample::F32(av::format::sample::Type::Planar),
+                av::ChannelLayout::STEREO,
+                input_rate,
+                av::format::Sample::I16(av::format::sample::Type::Packed),
+                av::ChannelLayout::STEREO,
+                AUDIO_RATE,
+            )
+            .unwrap();
+            let mut input = av::frame::Audio::new(
+                av::format::Sample::F32(av::format::sample::Type::Planar),
+                1024,
+                av::ChannelLayout::STEREO,
+            );
+            input.set_rate(input_rate);
+            // Constant +0.5 on left, -0.5 on right (planar planes 0 and 1).
+            for plane_idx in 0..2 {
+                let val: f32 = if plane_idx == 0 { 0.5 } else { -0.5 };
+                let bytes = input.data_mut(plane_idx);
+                for chunk in bytes[..1024 * 4].as_chunks_mut::<4>().0 {
+                    chunk.copy_from_slice(&val.to_ne_bytes());
+                }
+            }
+            let out_capacity = ((1024u64)
+                .saturating_mul(u64::from(AUDIO_RATE))
+                .div_ceil(u64::from(input_rate)) as usize)
+                .saturating_add(64);
+            let mut pcm = av::frame::Audio::new(
+                av::format::Sample::I16(av::format::sample::Type::Packed),
+                out_capacity,
+                av::ChannelLayout::STEREO,
+            );
+            resampler.run(&input, &mut pcm).unwrap();
+            let out_samples = pcm.samples();
+            if input_rate == AUDIO_RATE {
+                assert_eq!(out_samples, 1024);
+            } else {
+                assert!(
+                    (1090..=1140).contains(&out_samples),
+                    "expected ~1114 resampled frames for 44.1k->48k, got {out_samples}"
+                );
+            }
+            let raw = pcm.data(0);
+            let byte_len = out_samples * 4;
+            let samples: Vec<i16> = raw[..byte_len]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|b| i16::from_ne_bytes([b[0], b[1]]))
+                .collect();
+            // Mid-chunk steady-state samples must match ~+16384 (L) and ~-16384 (R)
+            let mid = (out_samples / 2) * 2;
+            assert!(
+                (samples[mid] - 16384).abs() < 200,
+                "left channel mismatch: {}",
+                samples[mid]
+            );
+            assert!(
+                (samples[mid + 1] + 16384).abs() < 200,
+                "right channel mismatch: {}",
+                samples[mid + 1]
+            );
+        }
+    }
+}

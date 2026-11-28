@@ -1,0 +1,242 @@
+//! WFD RTSP/RTP client and RTP sequence diagnostics.
+use super::{
+    Control,
+    rtsp::{parse_rtsp, rtsp_request, rtsp_send},
+};
+use crate::Result;
+use anyhow::Context;
+use std::{
+    net::{IpAddr, Ipv4Addr, SocketAddr},
+    sync::{Arc, atomic::Ordering},
+    time::Duration,
+};
+use tokio::{
+    io::AsyncReadExt,
+    net::{TcpSocket, TcpStream, UdpSocket},
+    sync::mpsc,
+};
+
+mod handlers;
+use handlers::{RtpState, RtspState, rtp_payload, wfd_capabilities};
+
+/// Connect an RTSP TCP stream bound to `local_ip` (when specified) so traffic
+/// always traverses the intended P2P / station interface even with overlapping subnets.
+pub(crate) async fn connect_tcp_bound(
+    local_ip: Ipv4Addr,
+    peer: Ipv4Addr,
+    port: u16,
+    timeout: Duration,
+) -> Result<TcpStream> {
+    let socket = TcpSocket::new_v4()?;
+    if !local_ip.is_unspecified() {
+        socket.bind(SocketAddr::from((local_ip, 0)))?;
+    }
+    let stream = tokio::time::timeout(timeout, socket.connect(SocketAddr::from((peer, port))))
+        .await
+        .context("RTSP connection timed out")??;
+    Ok(stream)
+}
+
+/// Bind an adjacent `(RTP, RTCP = RTP + 1)` UDP socket pair on `local_ip`,
+/// retrying if the companion port happens to be in use or at 65535.
+pub(super) async fn bind_rtp_rtcp_pair(local_ip: Ipv4Addr) -> Result<(UdpSocket, UdpSocket, u16)> {
+    let mut last_err = None;
+    for _ in 0..16 {
+        let rtp = UdpSocket::bind((local_ip, 0)).await?;
+        let rtp_port = rtp.local_addr()?.port();
+        let Some(rtcp_port) = rtp_port.checked_add(1) else {
+            continue;
+        };
+        match UdpSocket::bind((local_ip, rtcp_port)).await {
+            Ok(rtcp) => {
+                socket2::SockRef::from(&rtp).set_recv_buffer_size(2 * 1024 * 1024)?;
+                return Ok((rtp, rtcp, rtp_port));
+            }
+            Err(err) => last_err = Some(err),
+        }
+    }
+    Err(last_err
+        .map(anyhow::Error::from)
+        .unwrap_or_else(|| anyhow::anyhow!("无法绑定相邻的 RTP/RTCP UDP 端口对")))
+}
+
+pub(super) async fn wfd(
+    mut socket: TcpStream,
+    rtp: UdpSocket,
+    rtcp: UdpSocket,
+    peer: Ipv4Addr,
+    camera: Option<([u8; 16], crate::CameraCodec)>,
+    tx: mpsc::Sender<Vec<u8>>,
+    control: Arc<Control>,
+) -> Result<()> {
+    let port = rtp.local_addr()?.port();
+    let rtcp_port = rtcp.local_addr()?.port();
+    let mut rtp_state = RtpState::new(camera, control.clone(), tx);
+    let mut rtsp_state = RtspState::new(
+        wfd_capabilities(port, camera.map(|(key, _)| key)),
+        port,
+        rtcp_port,
+        format!(
+            "rtsp://{}:{}/wfd1.0/streamid=0",
+            peer,
+            socket.peer_addr()?.port()
+        ),
+        control.clone(),
+    );
+    let mut buffer = Vec::new();
+    let mut tcp_buf = vec![0; 65536];
+    let mut udp_buf = vec![0; 65536];
+    let mut rtcp_buf = vec![0; 2048];
+    let result = async {
+    loop {
+        if control.stopped.load(Ordering::Acquire) {
+            break;
+        }
+        if let Some(session) = &rtsp_state.session
+            && control.keyframe_requested.swap(false, Ordering::AcqRel)
+        {
+            rtsp_state.sequence += 1;
+            rtsp_state
+                .sent
+                .insert(rtsp_state.sequence, "SET_PARAMETER".to_string());
+            rtsp_send(
+                &mut socket,
+                &format!("SET_PARAMETER {} RTSP/1.0", rtsp_state.url),
+                &[
+                    ("CSeq", rtsp_state.sequence.to_string()),
+                    ("Session", session.clone()),
+                ],
+                "wfd_idr_request\r\n",
+            )
+            .await?;
+            tracing::info!(
+                "[media={:p}] RTSP keyframe requested: cseq={} session={session}",
+                Arc::as_ptr(&control),
+                rtsp_state.sequence
+            );
+        }
+        tokio::select! {
+            _ = control.wait_stopped() => { break; }
+            _ = control.keyframe_wake.notified() => { continue; }
+            n = socket.read(&mut tcp_buf) => {
+                let n = n?;
+                if n == 0 {
+                    tracing::info!("[media={:p}] phone closed RTSP session", Arc::as_ptr(&control));
+                    break;
+                }
+                buffer.extend_from_slice(&tcp_buf[..n]);
+            }
+            packet = rtp.recv_from(&mut udp_buf) => {
+                let (n, sender) = match packet {
+                    Ok(v) => v,
+                    Err(err) => {
+                        tracing::warn!(
+                            "[media={:p}] RTP recv_from error (ignoring): {err}",
+                            Arc::as_ptr(&control)
+                        );
+                        continue;
+                    }
+                };
+                if sender.ip() != IpAddr::V4(peer) {
+                    continue;
+                }
+                let payload = match rtp_payload(&udp_buf[..n]) {
+                    Ok(payload) => payload,
+                    Err(err) => {
+                        tracing::warn!(
+                            "[media={:p}] ignoring damaged RTP packet ({n} bytes): {err:#}",
+                            Arc::as_ptr(&control)
+                        );
+                        continue;
+                    }
+                };
+                rtp_state.handle_packet(&udp_buf[..n], payload).await?;
+            }
+            packet = rtcp.recv_from(&mut rtcp_buf) => {
+                let (_, sender) = match packet {
+                    Ok(v) => v,
+                    Err(err) => {
+                        tracing::warn!(
+                            "[media={:p}] RTCP recv_from error (ignoring): {err}",
+                            Arc::as_ptr(&control)
+                        );
+                        continue;
+                    }
+                };
+                if sender.ip() != IpAddr::V4(peer) {
+                    continue;
+                }
+                if let Err(err) = rtcp.send_to(&[0x80, 201, 0, 1, 0x58, 0x43, 0x4c, 0x42], sender).await {
+                    tracing::warn!(
+                        "[media={:p}] RTCP send_to {sender} failed (ignoring): {err}",
+                        Arc::as_ptr(&control)
+                    );
+                }
+            }
+        }
+        while let Some(message) = parse_rtsp(&mut buffer)? {
+            rtsp_state.handle(&mut socket, message).await?;
+        }
+    }
+    Ok::<(), anyhow::Error>(())
+    }.await;
+    if let Some(session) = rtsp_state.session {
+        let _ = tokio::time::timeout(Duration::from_secs(1), async {
+            if rtsp_request(
+                &mut socket,
+                &mut rtsp_state.sequence,
+                &mut rtsp_state.sent,
+                "TEARDOWN",
+                &rtsp_state.url,
+                vec![("Session", session)],
+            )
+            .await
+            .is_ok()
+            {
+                let _ = socket.read(&mut tcp_buf).await;
+            }
+        })
+        .await;
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn connect_tcp_bound_supports_explicit_and_unspecified_local_ip() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accept_task = tokio::spawn(async move {
+            let _ = listener.accept().await.unwrap();
+            let _ = listener.accept().await.unwrap();
+        });
+
+        let bound = connect_tcp_bound(
+            Ipv4Addr::LOCALHOST,
+            Ipv4Addr::LOCALHOST,
+            port,
+            Duration::from_secs(2),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            bound.local_addr().unwrap().ip(),
+            IpAddr::V4(Ipv4Addr::LOCALHOST)
+        );
+
+        let unbound = connect_tcp_bound(
+            Ipv4Addr::UNSPECIFIED,
+            Ipv4Addr::LOCALHOST,
+            port,
+            Duration::from_secs(2),
+        )
+        .await
+        .unwrap();
+        assert_eq!(unbound.peer_addr().unwrap().port(), port);
+        accept_task.await.unwrap();
+    }
+}

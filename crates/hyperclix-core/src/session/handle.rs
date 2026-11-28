@@ -1,0 +1,815 @@
+//! Session lifecycle, logical channel requests and CAST ownership.
+use super::actor::PhysicalActor;
+use super::{
+    CastLease, CastPool, CastShared, Channel, Command, ConnectOptions, INCOMING, SdkPlatform,
+    Session, SessionEvent, SessionInner, wait_cancelled,
+};
+use crate::transport::{
+    link::{self, Link},
+    upgrade::{DirectGroup, UpgradeClient, UpgradeTarget},
+};
+use crate::{
+    DeviceProfile, Result, discovery::DeviceEndpoint, identity::Account, proximity::BleDevice,
+};
+use anyhow::{Context, ensure};
+use std::{
+    any::{Any, TypeId},
+    collections::{BTreeMap, HashMap},
+    net::Ipv4Addr,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+use tokio::sync::{broadcast, mpsc, oneshot};
+
+impl Session {
+    /// Succeeds only after authenticated Networking Reply.status=0.
+    pub async fn connect(
+        account: &Account,
+        endpoint: &DeviceEndpoint,
+        options: ConnectOptions,
+    ) -> Result<Self> {
+        let (_cancel, cancelled) = tokio::sync::watch::channel(false);
+        Self::connect_cancellable(account, endpoint, options, cancelled).await
+    }
+    /// Cancellation runs the normal Logical/Physical close before returning.
+    pub async fn connect_cancellable(
+        account: &Account,
+        endpoint: &DeviceEndpoint,
+        options: ConnectOptions,
+        mut cancelled: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<Self> {
+        ensure!(!*cancelled.borrow(), "连接已取消");
+        let link = tokio::select! {
+            biased;
+            _ = wait_cancelled(&mut cancelled) => anyhow::bail!("连接已取消"),
+            result = link::open_lan(endpoint) => result.context("绑定电脑局域网接口")?,
+        };
+        if *cancelled.borrow() {
+            let _ = link.close().await;
+            anyhow::bail!("连接已取消");
+        }
+        let timeout = options.timeout;
+        let (session, waiting) = Self::start_link(account, endpoint, options, Box::new(link))?;
+        tokio::select! {
+            biased;
+            _ = wait_cancelled(&mut cancelled) => {
+                let _ = session.close().await;
+                anyhow::bail!("连接已取消");
+            }
+            result = tokio::time::timeout(timeout, waiting) => match result {
+                Ok(Ok(result)) => {
+                    result?;
+                    if *cancelled.borrow() {
+                        let _ = session.close().await;
+                        anyhow::bail!("连接已取消");
+                    }
+                    if let Err(error) = session.publish_camera_services().await {
+                        tracing::warn!(
+                            target: "session",
+                            "[session] publish camera services failed: {error:#}"
+                        );
+                    }
+                    if *cancelled.borrow() {
+                        let _ = session.close().await;
+                        anyhow::bail!("连接已取消");
+                    }
+                    Ok(session)
+                }
+                Ok(Err(_)) => anyhow::bail!("连接在 Networking 上线前结束"),
+                Err(_) => {
+                    let _ = session.close().await;
+                    anyhow::bail!("连接超时：未收到 Networking 成功回包");
+                }
+            },
+        }
+    }
+
+    pub(crate) fn start_link(
+        account: &Account,
+        endpoint: &DeviceEndpoint,
+        options: ConnectOptions,
+        link: Box<dyn Link>,
+    ) -> Result<(Self, oneshot::Receiver<Result<()>>)> {
+        let (commands, receiver) = mpsc::channel(64);
+        let (events, _) = broadcast::channel(256);
+        let log_id = format!("{:08x}", rand::random::<u32>());
+        let lifecycle = crate::session::Lifecycle::new(events.clone(), log_id.clone());
+        let kind = link.kind();
+        let link_id = link.id();
+        tracing::info!(
+            target: "session",
+            "[session] session={} link={} id={} local={} peer={}",
+            log_id,
+            kind,
+            link_id,
+            endpoint.local_ip,
+            endpoint.ip
+        );
+        let region = options.build_region.clone().unwrap_or_default();
+        let session = Self {
+            inner: Arc::new(SessionInner {
+                log_id,
+                account: account.clone(),
+                endpoint: endpoint.clone(),
+                route: Mutex::new((endpoint.local_ip, endpoint.ip)),
+                p2p_link: Mutex::new(None),
+                lifecycle,
+                close: tokio::sync::Mutex::new(()),
+                options,
+                commands,
+                events,
+                peer_short: Mutex::new(String::new()),
+                peer_lan: Mutex::new(None),
+                peer_services: Mutex::new(BTreeMap::new()),
+                region: Mutex::new(region),
+                cast: Arc::new(CastPool::default()),
+                extensions: Mutex::new(HashMap::new()),
+            }),
+        };
+        session
+            .lifecycle()
+            .transition(crate::session::SessionState::Linking { kind });
+        let (ready, waiting) = oneshot::channel();
+        let actor = PhysicalActor::new(session.clone(), link, receiver, ready)?;
+        let task_session = session.clone();
+        tokio::spawn(async move {
+            if let Err(error) = actor.run().await {
+                let _ = task_session
+                    .inner
+                    .events
+                    .send(SessionEvent::Disconnected(error.to_string()));
+            }
+        });
+        Ok((session, waiting))
+    }
+
+    /// Authenticates Networking over the phone's actual Lyra BLE GATT transport.
+    /// Wi-Fi routes remain unset until an authenticated link upgrade supplies them.
+    pub async fn connect_ble_cancellable(
+        account: &Account,
+        device: &BleDevice,
+        options: ConnectOptions,
+        mut cancelled: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<Self> {
+        ensure!(!*cancelled.borrow(), "连接已取消");
+        let link = tokio::select! {
+            biased;
+            _ = wait_cancelled(&mut cancelled) => anyhow::bail!("连接已取消"),
+            result = link::open_ble(device, options.timeout) => result?,
+        };
+        if *cancelled.borrow() {
+            let _ = link.close().await;
+            anyhow::bail!("连接已取消");
+        }
+        let endpoint = DeviceEndpoint {
+            local_ip: Ipv4Addr::UNSPECIFIED,
+            ip: Ipv4Addr::UNSPECIFIED,
+            port: 0,
+            name: device.name.clone(),
+            device_type: device.advertisement.device_type as u32,
+            instance: String::new(),
+        };
+        let timeout = options.timeout;
+        let (session, waiting) = Self::start_link(account, &endpoint, options, Box::new(link))?;
+        tokio::select! {
+            biased;
+            _ = wait_cancelled(&mut cancelled) => {
+                let _ = session.close().await;
+                anyhow::bail!("连接已取消")
+            }
+            result = tokio::time::timeout(timeout, waiting) => match result {
+                Ok(Ok(Ok(()))) => {
+                    if *cancelled.borrow() {
+                        let _ = session.close().await;
+                        anyhow::bail!("连接已取消");
+                    }
+                    Ok(session)
+                }
+                Ok(Ok(Err(error))) => Err(error),
+                Ok(Err(_)) => anyhow::bail!("BLE连接在 Networking 上线前结束"),
+                Err(_) => {
+                    let _ = session.close().await;
+                    anyhow::bail!("BLE同账号认证超时：未收到 Networking 成功回包")
+                }
+            },
+        }
+    }
+
+    /// BLE → LAN flow: authenticates over unencrypted BLE L2CAP ATT, reads the
+    /// phone's LAN KCP endpoint from `Networking` (fields 25/35/36), closes the
+    /// bootstrap BLE link, resolves the same-subnet local NIC, and establishes
+    /// a primary LAN KCP session.
+    pub async fn connect_ble_to_lan(
+        account: &Account,
+        device: &BleDevice,
+        local_ip: Ipv4Addr,
+        options: ConnectOptions,
+        mut cancelled: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<Self> {
+        ensure!(!*cancelled.borrow(), "连接已取消");
+        let ble_options = ConnectOptions {
+            wifi_capabilities: None,
+            p2p_device_address: None,
+            ..options.clone()
+        };
+        let ble_session =
+            Self::connect_ble_cancellable(account, device, ble_options, cancelled.clone()).await?;
+        let mut events = ble_session.events();
+        let mut lan_info = ble_session.peer_lan_info();
+        if lan_info.is_none() {
+            let wait = tokio::time::sleep(Duration::from_secs(3));
+            tokio::pin!(wait);
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = wait_cancelled(&mut cancelled) => {
+                        let _ = ble_session.close().await;
+                        anyhow::bail!("连接已取消");
+                    }
+                    _ = &mut wait => break,
+                    event = events.recv() => match event {
+                        Ok(SessionEvent::Networking { .. }) => {
+                            lan_info = ble_session.peer_lan_info();
+                            if lan_info.is_some() {
+                                break;
+                            }
+                        }
+                        Ok(SessionEvent::Disconnected(_))
+                        | Err(broadcast::error::RecvError::Closed) => break,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        let endpoint_name = ble_session.inner.endpoint.name.clone();
+        let endpoint_device_type = ble_session.inner.endpoint.device_type;
+        if let Err(error) = ble_session.close().await {
+            tracing::debug!("[session] close bootstrap BLE session after LAN resolve: {error:#}");
+        }
+        ensure!(!*cancelled.borrow(), "连接已取消");
+        let info = lan_info.context(
+            "手机未在 BLE Networking 中上报局域网 IP 和 KCP 端口（请确认手机已连接 Wi-Fi）",
+        )?;
+        let preferred = (!local_ip.is_unspecified()).then_some(local_ip);
+        let resolved_local = match crate::discovery::find_local_ip_in_subnet(info.ip, preferred) {
+            Ok(Some(matched)) => {
+                if preferred.is_some_and(|p| p != matched) {
+                    tracing::info!(
+                        target: "session",
+                        "[session] BLE -> LAN switching local_ip {} -> {} to match peer subnet {}",
+                        local_ip,
+                        matched,
+                        info.ip,
+                    );
+                }
+                matched
+            }
+            Ok(None) => match preferred {
+                Some(p) => {
+                    tracing::warn!(
+                        target: "session",
+                        "[session] BLE -> LAN no local interface matches peer {} subnet; trying requested local_ip={p}",
+                        info.ip,
+                    );
+                    p
+                }
+                None => anyhow::bail!(
+                    "手机上报局域网地址 {}，但本机未找到同网段局域网接口（请确认手机与电脑连接同一 Wi-Fi）",
+                    info.ip
+                ),
+            },
+            Err(error) => match preferred {
+                Some(p) => {
+                    tracing::warn!(
+                        target: "session",
+                        "[session] BLE -> LAN failed to enumerate local interfaces ({error:#}); trying requested local_ip={p}"
+                    );
+                    p
+                }
+                None => return Err(error).context("读取本机局域网接口失败"),
+            },
+        };
+        let endpoint = DeviceEndpoint {
+            local_ip: resolved_local,
+            ip: info.ip,
+            port: info.port,
+            name: endpoint_name,
+            device_type: endpoint_device_type,
+            instance: String::new(),
+        };
+        tracing::info!(
+            target: "session",
+            "[session] BLE -> LAN resolved endpoint: local={} peer={}:{} ssid={:?}",
+            endpoint.local_ip,
+            endpoint.ip,
+            endpoint.port,
+            info.ssid.as_deref(),
+        );
+        Self::connect_cancellable(account, &endpoint, options, cancelled).await
+    }
+
+    /// Smart BLE connection: performs a single unencrypted BLE handshake and inspects
+    /// the phone's `NetworkingSync` LAN info (fields 25/35/36).
+    /// - If the phone reports a LAN IP in the same IPv4 subnet as any local non-loopback
+    ///   interface (preferring `preferred_local_ip` if it matches), closes BLE and connects
+    ///   over LAN KCP.
+    /// - Otherwise, for `DeviceProfile::Pc` with an `UpgradeClient`, immediately upgrades
+    ///   the already-authenticated BLE session to Wi-Fi Direct (P2P).
+    pub async fn connect_ble_smart(
+        account: &Account,
+        device: &BleDevice,
+        preferred_local_ip: Option<Ipv4Addr>,
+        upgrader: Option<UpgradeClient>,
+        options: ConnectOptions,
+        mut cancelled: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<Self> {
+        ensure!(!*cancelled.borrow(), "连接已取消");
+        let is_pc = account.profile() == DeviceProfile::Pc;
+        let ble_options = if is_pc && let Some(ref u) = upgrader {
+            ConnectOptions {
+                wifi_capabilities: Some(u.capabilities()),
+                p2p_device_address: Some(u.address().to_owned()),
+                ..options.clone()
+            }
+        } else {
+            ConnectOptions {
+                wifi_capabilities: None,
+                p2p_device_address: None,
+                ..options.clone()
+            }
+        };
+
+        let ble_session =
+            Self::connect_ble_cancellable(account, device, ble_options, cancelled.clone()).await?;
+
+        let mut events = ble_session.events();
+        let mut lan_info = ble_session.peer_lan_info();
+        let mut disconnected_reason: Option<String> = None;
+        if lan_info.is_none() {
+            let wait = tokio::time::sleep(Duration::from_secs(3));
+            tokio::pin!(wait);
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = wait_cancelled(&mut cancelled) => {
+                        let _ = ble_session.close().await;
+                        anyhow::bail!("连接已取消");
+                    }
+                    _ = &mut wait => break,
+                    event = events.recv() => match event {
+                        Ok(SessionEvent::Networking { .. }) => {
+                            lan_info = ble_session.peer_lan_info();
+                            if lan_info.is_some() {
+                                break;
+                            }
+                        }
+                        Ok(SessionEvent::Disconnected(reason)) => {
+                            disconnected_reason = Some(reason);
+                            break;
+                        }
+                        Err(broadcast::error::RecvError::Closed) => break,
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        if *cancelled.borrow() {
+            let _ = ble_session.close().await;
+            anyhow::bail!("连接已取消");
+        }
+
+        let matched_lan = if let Some(ref info) = lan_info {
+            match crate::discovery::find_local_ip_in_subnet(info.ip, preferred_local_ip) {
+                Ok(Some(local_ip)) => Some((local_ip, info.clone())),
+                Ok(None) => {
+                    tracing::info!(
+                        target: "session",
+                        "[session] smart BLE: phone LAN {}:{} (ssid={:?}) does not match any local subnet; falling back to P2P",
+                        info.ip,
+                        info.port,
+                        info.ssid.as_deref(),
+                    );
+                    None
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        target: "session",
+                        "[session] smart BLE: failed to inspect local interfaces: {error:#}"
+                    );
+                    None
+                }
+            }
+        } else {
+            tracing::info!(
+                target: "session",
+                "[session] smart BLE: phone did not report LAN info; falling back to P2P",
+            );
+            None
+        };
+
+        if let Some((local_ip, info)) = matched_lan {
+            let endpoint = DeviceEndpoint {
+                local_ip,
+                ip: info.ip,
+                port: info.port,
+                name: ble_session.inner.endpoint.name.clone(),
+                device_type: ble_session.inner.endpoint.device_type,
+                instance: String::new(),
+            };
+            if let Err(error) = ble_session.close().await {
+                tracing::debug!(
+                    "[session] close bootstrap BLE session after smart LAN match: {error:#}"
+                );
+            }
+            ensure!(!*cancelled.borrow(), "连接已取消");
+            let lan_options = if is_pc {
+                ConnectOptions {
+                    wifi_capabilities: upgrader
+                        .as_ref()
+                        .map(UpgradeClient::capabilities)
+                        .or(options.wifi_capabilities),
+                    p2p_device_address: upgrader
+                        .as_ref()
+                        .map(|u| u.address().to_owned())
+                        .or(options.p2p_device_address.clone()),
+                    ..options
+                }
+            } else {
+                ConnectOptions {
+                    wifi_capabilities: None,
+                    p2p_device_address: None,
+                    ..options
+                }
+            };
+            tracing::info!(
+                target: "session",
+                "[session] smart BLE -> LAN matched subnet: local={local_ip} peer={}:{} ssid={:?}",
+                endpoint.ip,
+                endpoint.port,
+                info.ssid.as_deref(),
+            );
+            return Self::connect_cancellable(account, &endpoint, lan_options, cancelled).await;
+        }
+
+        if lan_info.is_none()
+            && let Some(reason) = disconnected_reason
+        {
+            let _ = ble_session.close().await;
+            anyhow::bail!("BLE 连接在等待网络信息时断开：{reason}");
+        }
+
+        if !is_pc {
+            let _ = ble_session.close().await;
+            anyhow::bail!("OTHER_PC 仅支持同局域网连接，请确认手机与电脑处于同一 Wi-Fi");
+        }
+
+        let Some(upgrader) = upgrader else {
+            let _ = ble_session.close().await;
+            anyhow::bail!("手机与电脑不在同一局域网，且本机未检测到支持 Wi-Fi Direct 的无线网卡");
+        };
+
+        tracing::info!(
+            target: "session",
+            "[session] smart BLE -> P2P upgrading authenticated BLE session={}",
+            ble_session.log_id(),
+        );
+        if let Err(error) = upgrader
+            .upgrade_to_cancellable(
+                &ble_session,
+                UpgradeTarget::P2p,
+                Duration::from_secs(30),
+                cancelled,
+            )
+            .await
+        {
+            let _ = ble_session.close().await;
+            return Err(error);
+        }
+        Ok(ble_session)
+    }
+
+    pub fn account(&self) -> &Account {
+        &self.inner.account
+    }
+    /// Lifecycle state is written only by `session::lifecycle`.
+    pub fn state(&self) -> crate::session::SessionState {
+        self.inner.lifecycle.state()
+    }
+    /// Stable short id attached to every log line of this session.
+    pub fn log_id(&self) -> &str {
+        &self.inner.log_id
+    }
+    /// Active physical medium, derived from the lifecycle single source of truth.
+    pub fn link_kind(&self) -> Option<crate::session::LinkKind> {
+        self.inner.lifecycle.link_kind()
+    }
+    pub(crate) fn lifecycle(&self) -> &crate::session::Lifecycle {
+        &self.inner.lifecycle
+    }
+    /// PC and OTHER_PC identities use Windows-compatible SDK channels.
+    pub(crate) fn sdk_platform(&self) -> SdkPlatform {
+        SdkPlatform::Windows
+    }
+    pub fn local_ip(&self) -> Ipv4Addr {
+        self.inner.route.lock().unwrap().0
+    }
+    pub fn peer_ip(&self) -> Ipv4Addr {
+        self.inner.route.lock().unwrap().1
+    }
+    pub fn peer_port(&self) -> Option<u16> {
+        (self.inner.endpoint.port != 0).then_some(self.inner.endpoint.port)
+    }
+    pub(crate) fn primary_peer_ip(&self) -> Ipv4Addr {
+        self.inner.endpoint.ip
+    }
+    pub(crate) fn set_link_route(&self, local: Ipv4Addr, remote: Ipv4Addr) {
+        *self.inner.route.lock().unwrap() = (local, remote);
+    }
+    pub(crate) fn local_ip_for_peer(&self, peer_ip: Ipv4Addr) -> Ipv4Addr {
+        let (route_local, route_peer) = *self.inner.route.lock().unwrap();
+        if route_peer == peer_ip && !route_local.is_unspecified() {
+            return route_local;
+        }
+        if self.inner.endpoint.ip == peer_ip && !self.inner.endpoint.local_ip.is_unspecified() {
+            return self.inner.endpoint.local_ip;
+        }
+        Ipv4Addr::UNSPECIFIED
+    }
+    pub(crate) fn retain_p2p_link(&self, link: DirectGroup) {
+        if let Some(previous) = self.inner.p2p_link.lock().unwrap().replace(link) {
+            tokio::spawn(async move {
+                let _ = previous.close().await;
+            });
+        }
+    }
+    pub(crate) fn release_p2p_link(&self) {
+        if let Some(link) = self.inner.p2p_link.lock().unwrap().take() {
+            tokio::spawn(async move {
+                let _ = link.close().await;
+            });
+        }
+    }
+    pub fn peer_short_id(&self) -> String {
+        self.inner.peer_short.lock().unwrap().clone()
+    }
+    fn peer_lan_info(&self) -> Option<crate::session::PeerLanInfo> {
+        self.inner.peer_lan.lock().unwrap().clone()
+    }
+    pub(crate) fn peer_service_data(&self, unique_name: &str) -> Option<Vec<u8>> {
+        self.inner
+            .peer_services
+            .lock()
+            .unwrap()
+            .get(unique_name)
+            .cloned()
+    }
+    pub fn events(&self) -> broadcast::Receiver<SessionEvent> {
+        self.inner.events.subscribe()
+    }
+    /// Lazily created per-session state owned by a feature module.
+    pub(crate) fn extension<T>(&self) -> Arc<T>
+    where
+        T: Any + Send + Sync + Default + 'static,
+    {
+        let mut extensions = self.inner.extensions.lock().unwrap();
+        extensions
+            .entry(TypeId::of::<T>())
+            .or_insert_with(|| Arc::new(T::default()))
+            .clone()
+            .downcast::<T>()
+            .unwrap_or_else(|_| unreachable!("session extension type id mismatch"))
+    }
+    pub(crate) fn report_phase(&self, phase: impl Into<String>) {
+        let _ = self.inner.events.send(SessionEvent::Phase(phase.into()));
+    }
+    pub(crate) fn report_failure(&self, stage: impl Into<String>, reason: impl Into<String>) {
+        let stage = stage.into();
+        let reason = reason.into();
+        let _ = self.inner.events.send(SessionEvent::Failed {
+            stage: stage.clone(),
+            reason: reason.clone(),
+        });
+        tracing::warn!(
+            target: "session",
+            "[session] failed stage={stage} reason={reason}"
+        );
+    }
+    pub(crate) async fn open_channel(
+        &self,
+        service: &str,
+        trust: u32,
+        platform: SdkPlatform,
+    ) -> Result<Channel> {
+        self.open_channel_with_data(service, trust, platform, "")
+            .await
+    }
+    /// One CAST SDK connection per session, with an independent lease for each
+    /// screen owner. Near-field upgrades retain it until the session closes.
+    /// Cloning a Channel preserves its existing lease.
+    pub(crate) async fn open_cast(&self) -> Result<Channel> {
+        let pool = self.inner.cast.clone();
+        let mut current = pool.current.lock().await;
+        let active_kind = self.link_kind();
+        let shared = match current.as_ref().filter(|shared| {
+            !shared.channel.inner.closed.load(Ordering::Acquire)
+                && !shared.channel.inner.commands.is_closed()
+                && (shared.users.load(Ordering::Acquire) > 0
+                    || active_kind.is_none_or(|kind| shared.channel.link_kind() == kind))
+        }) {
+            Some(shared) => shared.clone(),
+            None => {
+                if let Some(previous) = current.take() {
+                    let _ = previous.channel.close_transport().await;
+                }
+                let channel = self
+                    .open_channel(super::CAST_SERVICE, super::TRUST_PAIR, self.sdk_platform())
+                    .await?;
+                let shared = Arc::new(CastShared {
+                    channel,
+                    users: AtomicUsize::new(0),
+                });
+                *current = Some(shared.clone());
+                shared
+            }
+        };
+        shared.users.fetch_add(1, Ordering::AcqRel);
+        let initial = shared.channel.subscribe();
+        let inner = shared.channel.inner.clone();
+        drop(current);
+        Ok(Channel {
+            inner,
+            lease: Some(Arc::new(CastLease {
+                shared,
+                released: AtomicBool::new(false),
+                initial: Mutex::new(Some(initial)),
+                runtime: tokio::runtime::Handle::current(),
+            })),
+        })
+    }
+    /// Ask the actor to resend the SDK port request for a channel that the
+    /// phone confirmed only after our first attempt.
+    pub(crate) async fn retry_sdk(&self, full: u32) {
+        let _ = self.inner.commands.send(Command::RetrySdk { full }).await;
+    }
+    pub(crate) async fn open_channel_with_data(
+        &self,
+        service: &str,
+        trust: u32,
+        platform: SdkPlatform,
+        user_data: &str,
+    ) -> Result<Channel> {
+        if let Some(kind) = self.link_kind()
+            && let Err(error) = crate::session::policy::check(service, kind)
+        {
+            self.report_failure("policy", format!("{error:#}"));
+            return Err(error);
+        }
+        let (reply, wait) = oneshot::channel();
+        self.inner
+            .commands
+            .send(Command::Open {
+                service: service.into(),
+                trust,
+                platform,
+                user_data: user_data.into(),
+                reply,
+            })
+            .await
+            .context("连接已经关闭")?;
+        tokio::time::timeout(self.inner.options.timeout, wait)
+            .await
+            .context("业务通道建立超时")?
+            .context("业务通道建立中断")?
+    }
+    /// Wait for one reverse SDK channel. Ready channels are retained until claimed.
+    pub(crate) async fn accept_channel(&self, service: &str) -> Result<Channel> {
+        ensure!(INCOMING.contains(&service), "未注册的入站服务 {service}");
+        let (reply, wait) = oneshot::channel();
+        self.inner
+            .commands
+            .send(Command::Accept {
+                service: service.into(),
+                reply,
+            })
+            .await
+            .context("连接已经关闭")?;
+        let channel = wait.await.context("入站通道等待中断")??;
+        if let Err(error) = crate::session::policy::check(service, channel.link_kind()) {
+            self.report_failure("policy", format!("{error:#}"));
+            let _ = channel.close().await;
+            return Err(error);
+        }
+        Ok(channel)
+    }
+    pub(crate) async fn send_networking(&self, module: u8, data: &[u8]) -> Result<()> {
+        let (reply, wait) = oneshot::channel();
+        self.inner
+            .commands
+            .send(Command::Networking {
+                module,
+                data: data.to_vec(),
+                reply,
+            })
+            .await
+            .context("连接已经关闭")?;
+        wait.await?
+    }
+    pub(crate) async fn begin_link_upgrade(&self, query: &[u8], timeout: Duration) -> Result<u32> {
+        let (reply, wait) = oneshot::channel();
+        self.inner
+            .commands
+            .send(Command::BeginLinkUpgrade {
+                query: query.to_vec(),
+                timeout,
+                reply,
+            })
+            .await?;
+        wait.await?
+    }
+    pub(crate) async fn cancel_link_upgrade(&self, full: u32) -> Result<()> {
+        let (reply, wait) = oneshot::channel();
+        self.inner
+            .commands
+            .send(Command::CancelLinkUpgrade { full, reply })
+            .await?;
+        wait.await?
+    }
+    pub(crate) async fn cancel_active_link_upgrade(&self) -> Result<()> {
+        let (reply, wait) = oneshot::channel();
+        self.inner
+            .commands
+            .send(Command::CancelActiveLinkUpgrade { reply })
+            .await?;
+        wait.await?
+    }
+    pub(crate) async fn upgrade_physical(
+        &self,
+        params: crate::session::UpgradePhysicalParams,
+    ) -> Result<()> {
+        params.io.socket.connect(params.io.peer).await?;
+        let (reply, wait) = oneshot::channel();
+        self.inner
+            .commands
+            .send(Command::UpgradePhysical { params, reply })
+            .await?;
+        wait.await?
+    }
+    /// Add/update an active business service, or withdraw it with None.
+    pub(crate) async fn set_service(
+        &self,
+        app_name: &str,
+        service_name: &str,
+        data: Option<&[u8]>,
+    ) -> Result<()> {
+        let (reply, wait) = oneshot::channel();
+        self.inner
+            .commands
+            .send(Command::SetService {
+                app: app_name.to_owned(),
+                name: service_name.to_owned(),
+                data: data.map(<[u8]>::to_vec),
+                reply,
+            })
+            .await
+            .context("Networking已关闭，无法更新业务服务")?;
+        wait.await?
+    }
+    /// Publish the PC-side hardware service after Networking is up. Doing it
+    /// in the initial NetworkDevice makes the phone open a reverse logical
+    /// while the Physical/auth handshake is still in flight.
+    pub(crate) async fn publish_camera_services(&self) -> Result<()> {
+        self.set_service("com.milink.service", "distributedHardware", Some(&[]))
+            .await?;
+        self.set_service("com.milink.service", "cameraCommand", Some(&[1, 1, 1, 1]))
+            .await?;
+        Ok(())
+    }
+    pub async fn close(&self) -> Result<()> {
+        let _closing = self.inner.close.lock().await;
+        let (reply, wait) = oneshot::channel();
+        let result = if self
+            .inner
+            .commands
+            .send(Command::Close(reply))
+            .await
+            .is_err()
+        {
+            Ok(())
+        } else {
+            wait.await
+                .context("会话关闭确认中断")
+                .and_then(|result| result)
+        };
+        let link = self.inner.p2p_link.lock().unwrap().take();
+        let released = if let Some(link) = link {
+            link.close().await
+        } else {
+            Ok(())
+        };
+        result.and(released)
+    }
+}

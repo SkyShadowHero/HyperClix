@@ -1,0 +1,387 @@
+//! Screen & camera WFD `OwnedFd` stream lifecycle and input dispatch.
+use crate::{
+    account::dbus_err,
+    state::{ActiveCamera, ActiveScreen, HyperClixDaemon},
+};
+use anyhow::{Context, Result};
+use hyperclix_core::{
+    camera::CameraOptions,
+    desktop::{MouseAction, Screen, ScreenEvent},
+};
+use hyperclix_ipc::{CameraStreamMeta, ScreenConfigDto, ScreenInputDto, ScreenStreamMeta};
+use hyperclix_media::{CameraCodec, WfdBridge};
+use std::{os::unix::net::UnixStream as StdUnixStream, sync::Arc};
+use tokio::task::JoinHandle;
+use zbus::{fdo, zvariant::OwnedFd};
+
+impl HyperClixDaemon {
+    pub(crate) async fn open_screen_stream(
+        &self,
+        screen: Screen,
+        package: Option<&str>,
+        expected_session_id: u64,
+    ) -> Result<(String, OwnedFd)> {
+        let session_valid = {
+            let st = self.state.lock().await;
+            st.session.is_some() && st.session_id == expected_session_id
+        };
+        if !session_valid {
+            let _ = screen.close().await;
+            anyhow::bail!("会话已断开或已切换，投屏已取消");
+        }
+        let cfg = screen.configuration();
+        let (reader, writer) = match StdUnixStream::pair().context("创建投屏 socketpair 失败")
+        {
+            Ok(pair) => pair,
+            Err(err) => {
+                let _ = screen.close().await;
+                return Err(err);
+            }
+        };
+        let bridge = match WfdBridge::start_screen(
+            screen.local_ip(),
+            cfg.phone_ip,
+            cfg.port,
+            writer,
+        )
+        .await
+        {
+            Ok(bridge) => bridge,
+            Err(err) => {
+                let _ = screen.close().await;
+                return Err(err);
+            }
+        };
+        let mut closed_rx = bridge.closed_watcher();
+        let stream_id = uuid::Uuid::new_v4().simple().to_string();
+
+        let meta = ScreenStreamMeta {
+            stream_id: stream_id.clone(),
+            session_id: cfg.session_id,
+            screen_id: cfg.screen_id,
+            width: cfg.width,
+            height: cfg.height,
+            real_width: cfg.real_width,
+            real_height: cfg.real_height,
+            landscape: cfg.landscape,
+            package: package.unwrap_or_default().to_owned(),
+            app_name: cfg.app_name,
+            hint: "desktop.ts".into(),
+            focus_muted: screen.focus_muted(),
+            link_kind: screen.link_kind().map(|k| k.to_string()),
+        };
+        let meta_json = match serde_json::to_string(&meta) {
+            Ok(json) => json,
+            Err(err) => {
+                let _ = bridge.close().await;
+                let _ = screen.close().await;
+                return Err(err.into());
+            }
+        };
+
+        let stale = {
+            let mut st = self.state.lock().await;
+            if st.session.is_none() || st.session_id != expected_session_id {
+                Some((bridge, screen))
+            } else {
+                let mut screen_events = screen.subscribe();
+                let audio_screen = screen.clone();
+                let audio_daemon = self.clone();
+                let audio_stream_id = stream_id.clone();
+                let watch_daemon = self.clone();
+                let watch_stream_id = stream_id.clone();
+
+                let audio_task: JoinHandle<()> = tokio::spawn(async move {
+                    loop {
+                        match screen_events.recv().await {
+                            Ok(ScreenEvent::ConfigurationChanged(cfg)) => {
+                                if cfg.configuration == 1
+                                    && let Some(active) = audio_daemon
+                                        .state
+                                        .lock()
+                                        .await
+                                        .screens
+                                        .get(&audio_stream_id)
+                                    && let Some(bridge) = &active.bridge
+                                {
+                                    bridge.request_keyframe();
+                                }
+                                if let Some(em) = audio_daemon.emitter() {
+                                    let dto = ScreenConfigDto {
+                                        session_id: cfg.session_id,
+                                        screen_id: cfg.screen_id,
+                                        width: cfg.width,
+                                        height: cfg.height,
+                                        real_width: cfg.real_width,
+                                        real_height: cfg.real_height,
+                                        landscape: cfg.landscape,
+                                        app_name: cfg.app_name,
+                                        configuration: cfg.configuration,
+                                    };
+                                    if let Ok(json) = serde_json::to_string(&dto) {
+                                        let _ = HyperClixDaemon::screen_config_changed(
+                                            &em,
+                                            &audio_stream_id,
+                                            &json,
+                                        )
+                                        .await;
+                                    }
+                                    let _ = HyperClixDaemon::screen_audio_changed(
+                                        &em,
+                                        &audio_stream_id,
+                                        audio_screen.focus_muted(),
+                                    )
+                                    .await;
+                                }
+                            }
+                            Ok(ScreenEvent::AudioFocusChanged(_)) => {
+                                if let Some(em) = audio_daemon.emitter() {
+                                    let _ = HyperClixDaemon::screen_audio_changed(
+                                        &em,
+                                        &audio_stream_id,
+                                        audio_screen.focus_muted(),
+                                    )
+                                    .await;
+                                }
+                            }
+                            Ok(ScreenEvent::Closed(_))
+                            | Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                                let d = audio_daemon.clone();
+                                let id = audio_stream_id.clone();
+                                tokio::spawn(async move {
+                                    d.release_screen(&id, false).await;
+                                });
+                                break;
+                            }
+                            _ => {}
+                        }
+                    }
+                });
+
+                let watcher_task: JoinHandle<()> = tokio::spawn(async move {
+                    let _ = closed_rx.wait_for(|closed| *closed).await;
+                    watch_daemon.release_screen(&watch_stream_id, true).await;
+                });
+
+                st.screens.insert(
+                    stream_id,
+                    ActiveScreen {
+                        screen,
+                        bridge: Some(bridge),
+                        audio_task: audio_task.abort_handle(),
+                        watcher_task: watcher_task.abort_handle(),
+                    },
+                );
+                None
+            }
+        };
+        if let Some((bridge, screen)) = stale {
+            let _ = bridge.close().await;
+            let _ = screen.close().await;
+            anyhow::bail!("会话已断开或已切换，投屏已取消");
+        }
+        let owned: std::os::fd::OwnedFd = reader.into();
+        Ok((meta_json, OwnedFd::from(owned)))
+    }
+
+    pub(crate) async fn open_camera_stream(
+        &self,
+        camera_id: u32,
+        width: u32,
+        height: u32,
+    ) -> fdo::Result<(String, OwnedFd)> {
+        let (session, expected_session_id) = self.require_session_with_id().await?;
+        let opts = CameraOptions {
+            camera_id,
+            width: if width == 0 { 1280 } else { width },
+            height: if height == 0 { 720 } else { height },
+            ..Default::default()
+        };
+        let preview = Arc::new(session.open_camera(opts.clone()).await.map_err(dbus_err)?);
+        let feed = preview.feed();
+        let hint = match feed.codec {
+            CameraCodec::H264 => "camera.h264",
+            CameraCodec::H265 => "camera.hevc",
+        };
+        let (reader, writer) = match StdUnixStream::pair() {
+            Ok(pair) => pair,
+            Err(err) => {
+                let _ = preview.close().await;
+                return Err(dbus_err(err));
+            }
+        };
+        let bridge = match WfdBridge::start_camera(preview.local_ip(), feed, writer).await {
+            Ok(bridge) => bridge,
+            Err(err) => {
+                let _ = preview.close().await;
+                return Err(dbus_err(err));
+            }
+        };
+        let mut closed_rx = bridge.closed_watcher();
+        let stream_id = uuid::Uuid::new_v4().simple().to_string();
+
+        let meta = CameraStreamMeta {
+            stream_id: stream_id.clone(),
+            camera_id: camera_id.to_string(),
+            width: opts.width,
+            height: opts.height,
+            fps: 30,
+            hint: hint.into(),
+            link_kind: session.link_kind().map(|k| k.to_string()),
+        };
+        let meta_json = match serde_json::to_string(&meta) {
+            Ok(json) => json,
+            Err(err) => {
+                let _ = bridge.close().await;
+                let _ = preview.close().await;
+                return Err(dbus_err(err));
+            }
+        };
+
+        let stale = {
+            let mut st = self.state.lock().await;
+            if st.session.is_none() || st.session_id != expected_session_id {
+                Some((bridge, preview))
+            } else {
+                let watch_daemon = self.clone();
+                let watch_id = stream_id.clone();
+                let watcher = tokio::spawn(async move {
+                    let _ = closed_rx.wait_for(|closed| *closed).await;
+                    watch_daemon.release_camera(&watch_id, true).await;
+                });
+                st.cameras.insert(
+                    stream_id,
+                    ActiveCamera {
+                        preview,
+                        bridge: Some(bridge),
+                        watcher_task: watcher.abort_handle(),
+                    },
+                );
+                None
+            }
+        };
+        if let Some((bridge, preview)) = stale {
+            let _ = bridge.close().await;
+            let _ = preview.close().await;
+            return Err(fdo::Error::Failed("会话已断开或已切换，相机已取消".into()));
+        }
+        let owned: std::os::fd::OwnedFd = reader.into();
+        Ok((meta_json, OwnedFd::from(owned)))
+    }
+
+    pub(crate) async fn dispatch_screen_input(
+        &self,
+        stream_id: &str,
+        input: ScreenInputDto,
+    ) -> fdo::Result<()> {
+        let screen = self
+            .state
+            .lock()
+            .await
+            .screens
+            .get(stream_id)
+            .map(|a| a.screen.clone())
+            .ok_or_else(|| fdo::Error::InvalidArgs("未知投屏通道".into()))?;
+        match input {
+            ScreenInputDto::Mouse {
+                action,
+                state,
+                x,
+                y,
+                scroll,
+            } => {
+                let mouse_action = match action {
+                    0 => MouseAction::LeftDown,
+                    1 => MouseAction::LeftUp,
+                    2 => MouseAction::RightDown,
+                    3 => MouseAction::RightUp,
+                    4 => MouseAction::LeftDoubleClick,
+                    5 => MouseAction::Move,
+                    6 => MouseAction::WheelForward,
+                    7 => MouseAction::WheelBackward,
+                    8 => MouseAction::WheelLeft,
+                    9 => MouseAction::WheelRight,
+                    _ => return Err(fdo::Error::InvalidArgs("invalid mouse action".into())),
+                };
+                screen
+                    .mouse(mouse_action, x, y, state, scroll)
+                    .await
+                    .map_err(dbus_err)?;
+            }
+            ScreenInputDto::Key { code, meta, down } => {
+                screen.key(code, down, meta).await.map_err(dbus_err)?;
+            }
+            ScreenInputDto::Text { text } => {
+                screen.commit_text(&text).await.map_err(dbus_err)?;
+            }
+            ScreenInputDto::Back => {
+                screen.key(4, true, 0).await.map_err(dbus_err)?;
+                screen.key(4, false, 0).await.map_err(dbus_err)?;
+            }
+            ScreenInputDto::Home => {
+                screen.key(3, true, 0).await.map_err(dbus_err)?;
+                screen.key(3, false, 0).await.map_err(dbus_err)?;
+            }
+            ScreenInputDto::Recents => {
+                screen.key(187, true, 0).await.map_err(dbus_err)?;
+                screen.key(187, false, 0).await.map_err(dbus_err)?;
+            }
+            ScreenInputDto::AudioActive { active } => {
+                screen.set_audio_active(active).await.map_err(dbus_err)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn release_screen(&self, stream_id: &str, from_watcher: bool) {
+        let (done_tx, done_rx) = tokio::sync::watch::channel(false);
+        let active = {
+            let mut st = self.state.lock().await;
+            if let Some(active) = st.screens.remove(stream_id) {
+                st.closing_screens.insert(stream_id.to_owned(), done_rx);
+                Some(active)
+            } else {
+                let pending = st.closing_screens.get(stream_id).cloned();
+                drop(st);
+                if let Some(mut pending) = pending {
+                    let _ = pending.wait_for(|done| *done).await;
+                }
+                None
+            }
+        };
+        let Some(mut active) = active else {
+            return;
+        };
+        active.audio_task.abort();
+        if !from_watcher {
+            active.watcher_task.abort();
+        }
+        let bridge = active.bridge.take();
+        let screen = active.screen;
+        let (_, _) = tokio::join!(
+            async {
+                if let Some(bridge) = bridge {
+                    let _ = bridge.close().await;
+                }
+            },
+            async {
+                let _ = screen.close().await;
+            }
+        );
+        self.state.lock().await.closing_screens.remove(stream_id);
+        done_tx.send_replace(true);
+    }
+
+    pub(crate) async fn release_camera(&self, stream_id: &str, from_watcher: bool) {
+        let active = self.state.lock().await.cameras.remove(stream_id);
+        if let Some(mut active) = active {
+            if !from_watcher {
+                active.watcher_task.abort();
+            }
+            if let Some(bridge) = active.bridge.take() {
+                let _ = bridge.close().await;
+            }
+            let _ = active.preview.close().await;
+        }
+    }
+}

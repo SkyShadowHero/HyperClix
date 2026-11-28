@@ -1,0 +1,15 @@
+[Unit]
+Description=HyperClix User Session Daemon
+Documentation=https://github.com/ZeroFormStudio/HyperClix
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=dbus
+BusName=xyz.zeroform.HyperClix.Daemon
+ExecStart=/usr/bin/hyperclixd
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

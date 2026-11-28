@@ -1,0 +1,85 @@
+[workspace]
+members = [
+    "crates/hyperclix-proto",
+    "crates/hyperclix-media",
+    "crates/hyperclix-ipc",
+    "crates/hyperclix-core",
+    "crates/hyperclix-p2pd",
+    "crates/hyperclixd",
+    "crates/hyperclix-ui",
+]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+license = "MIT"
+
+[workspace.dependencies]
+hyperclix-proto = { path = "crates/hyperclix-proto" }
+hyperclix-media = { path = "crates/hyperclix-media" }
+hyperclix-ipc = { path = "crates/hyperclix-ipc" }
+hyperclix-core = { path = "crates/hyperclix-core" }
+
+anyhow = "1"
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+openssl = "0.10"
+base64 = "0.22"
+rand = "0.8"
+sha2 = "0.10"
+hkdf = "0.12"
+hex = "0.4"
+uuid = { version = "1", features = ["v4"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "cookies", "rustls-tls"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+tracing-appender = "0.2"
+prost = "0.14"
+prost-build = "0.14"
+bytes = "1"
+directories = "6"
+clap = { version = "4", features = ["derive"] }
+mdns-sd = "0.22"
+if-addrs = "0.15"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+tokio-openssl = "0.6"
+dhcproto = "0.15"
+etherparse = "0.21"
+rtnetlink = "0.24"
+socket2 = { version = "0.6", features = ["all"] }
+ffmpeg-next = { version = "9", default-features = false, features = ["codec", "format", "device", "software-scaling", "software-resampling"] }
+alsa = "0.11"
+libc = "0.2"
+flate2 = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp"] }
+ksni = "0.3"
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+futures-util = "0.3"
+cc = "1"
+tauri = "2"
+tauri-build = "2"
+tauri-plugin-dialog = { version = "2", default-features = false, features = ["xdg-portal"] }
+tauri-plugin-opener = "2"
+tokio-tungstenite = "0.30"
+wl-clipboard-rs = "0.9.5"
+x11rb = { version = "0.14", default-features = false, features = ["xfixes"] }
+
+[profile.dev]
+debug = 1
+
+[profile.release]
+lto = "thin"
+
+[workspace.lints.clippy]
+all = "warn"
+await_holding_lock = "warn"
+dbg_macro = "warn"
+manual_let_else = "warn"
+redundant_clone = "warn"
+todo = "warn"
+unnested_or_patterns = "warn"

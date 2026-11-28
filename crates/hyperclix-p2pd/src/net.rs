@@ -1,0 +1,252 @@
+//! Linux network capability validation, `rtnetlink` link/address operations, and MAC/VIF selection.
+use anyhow::{Context, Result, bail, ensure};
+use futures_util::TryStreamExt;
+use rtnetlink::LinkUnspec;
+use std::{
+    collections::HashSet,
+    fs,
+    net::{IpAddr, Ipv4Addr},
+    path::{Path, PathBuf},
+};
+
+const CAP_NET_ADMIN_BIT: u32 = 12;
+const CAP_NET_RAW_BIT: u32 = 13;
+
+pub(crate) fn runtime_base_dir() -> PathBuf {
+    if let Ok(dir) = std::env::var("RUNTIME_DIRECTORY")
+        && !dir.trim().is_empty()
+    {
+        return PathBuf::from(dir);
+    }
+    let preferred = PathBuf::from("/run/hyperclix-p2p");
+    if fs::create_dir_all(&preferred).is_ok() {
+        return preferred;
+    }
+    std::env::temp_dir().join(format!("hyperclix-p2p-{}", std::process::id()))
+}
+
+pub(crate) fn find_tool(name: &str) -> Result<PathBuf> {
+    for dir in ["/usr/sbin", "/usr/bin", "/sbin", "/bin"] {
+        let candidate = Path::new(dir).join(name);
+        if candidate.is_file() {
+            return Ok(candidate);
+        }
+    }
+    bail!("未找到系统工具 {name}（已检查 /usr/sbin、/usr/bin、/sbin、/bin）")
+}
+
+pub(crate) fn ensure_net_capabilities() -> Result<()> {
+    let status = fs::read_to_string("/proc/self/status").context("读取 /proc/self/status")?;
+    let eff = parse_cap_eff(&status).context("解析进程有效能力集 CapEff 失败")?;
+    let needed = (1u64 << CAP_NET_ADMIN_BIT) | (1u64 << CAP_NET_RAW_BIT);
+    ensure!(
+        (eff & needed) == needed,
+        "hyperclix-p2pd 需要 CAP_NET_ADMIN 与 CAP_NET_RAW 能力（当前 CapEff=0x{eff:x}）"
+    );
+    Ok(())
+}
+
+fn parse_cap_eff(status_text: &str) -> Option<u64> {
+    status_text.lines().find_map(|line| {
+        let hex = line.strip_prefix("CapEff:")?.trim();
+        u64::from_str_radix(hex, 16).ok()
+    })
+}
+
+pub(crate) fn read_ifindex(vif: &str) -> Result<u32> {
+    fs::read_to_string(format!("/sys/class/net/{vif}/ifindex"))
+        .with_context(|| format!("读取 {vif} ifindex"))?
+        .trim()
+        .parse()
+        .context("解析 ifindex")
+}
+
+pub(crate) async fn netlink_set_link_state(
+    nl: &rtnetlink::Handle,
+    ifindex: u32,
+    up: bool,
+) -> Result<()> {
+    let builder = LinkUnspec::new_with_index(ifindex);
+    let msg = if up {
+        builder.up().build()
+    } else {
+        builder.down().build()
+    };
+    nl.link().set(msg).execute().await?;
+    Ok(())
+}
+
+pub(crate) async fn netlink_addr_replace(
+    nl: &rtnetlink::Handle,
+    ifindex: u32,
+    ip: Ipv4Addr,
+    prefix_len: u8,
+) -> Result<()> {
+    nl.address()
+        .add(ifindex, IpAddr::V4(ip), prefix_len)
+        .replace()
+        .execute()
+        .await?;
+    Ok(())
+}
+
+pub(crate) async fn netlink_flush_addrs(nl: &rtnetlink::Handle, ifindex: u32) -> Result<()> {
+    let mut addrs = nl.address().get().set_link_index_filter(ifindex).execute();
+    let mut to_del = Vec::new();
+    while let Some(addr) = addrs.try_next().await? {
+        to_del.push(addr);
+    }
+    for addr in to_del {
+        let _ = nl.address().del(addr).execute().await;
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_params(station: &str, ssid: &str, password: &str) -> Result<()> {
+    let bytes = station.as_bytes();
+    let valid_station = (1..=15).contains(&bytes.len())
+        && station != "."
+        && station != ".."
+        && !station.starts_with('-')
+        && !station.contains('/')
+        && !station.starts_with("hcp2p")
+        && bytes[0].is_ascii_alphanumeric()
+        && bytes[1..]
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'));
+    ensure!(valid_station, "无效的无线网卡名称：{station:?}");
+    ensure!(!ssid.is_empty() && ssid.len() <= 32, "无效的 P2P SSID 长度");
+    ensure!(
+        (8..=64).contains(&password.len())
+            && !password.bytes().any(|b| matches!(b, b'\r' | b'\n' | b'\0')),
+        "无效的 P2P WPA2 密码格式"
+    );
+    Ok(())
+}
+
+pub(crate) fn pick_vif_name() -> Result<String> {
+    for idx in 0..8 {
+        let name = format!("hcp2p{idx}");
+        if !Path::new(&format!("/sys/class/net/{name}")).exists() {
+            return Ok(name);
+        }
+    }
+    bail!("没有可用的 hcp2p0..7 虚拟接口槽位")
+}
+
+pub(crate) fn pick_vif_mac(station: &str) -> Result<[u8; 6]> {
+    let mut used = HashSet::new();
+    if let Ok(entries) = fs::read_dir("/sys/class/net") {
+        for entry in entries.flatten() {
+            if let Ok(text) = fs::read_to_string(entry.path().join("address"))
+                && let Some(mac) = parse_mac(text.trim())
+            {
+                used.insert(mac);
+            }
+        }
+    }
+    // Always reserve the radio's permanent MAC (used by station + p2p-dev even
+    // while NetworkManager temporarily randomizes station MAC during scanning).
+    let phy_perm = format!("/sys/class/net/{station}/phy80211/macaddress");
+    if let Ok(text) = fs::read_to_string(&phy_perm)
+        && let Some(mac) = parse_mac(text.trim())
+    {
+        used.insert(mac);
+    }
+    let phy_addresses = format!("/sys/class/net/{station}/phy80211/addresses");
+    if let Ok(text) = fs::read_to_string(&phy_addresses) {
+        for line in text.lines() {
+            if let Some(mac) = parse_mac(line.trim())
+                && !used.contains(&mac)
+            {
+                return Ok(mac);
+            }
+        }
+    }
+    let station_text = fs::read_to_string(format!("/sys/class/net/{station}/address"))
+        .with_context(|| format!("读取 {station} MAC 地址"))?;
+    let mut mac = parse_mac(station_text.trim()).context("解析主网卡 MAC 地址失败")?;
+    let orig = mac;
+    mac[0] = (mac[0] | 0x02) & !0x01;
+    if mac == orig || used.contains(&mac) {
+        mac[0] ^= 0x04;
+    }
+    Ok(mac)
+}
+
+fn parse_mac(text: &str) -> Option<[u8; 6]> {
+    let parts: Vec<_> = text.split(':').collect();
+    if parts.len() != 6 {
+        return None;
+    }
+    let mut out = [0u8; 6];
+    for (slot, part) in out.iter_mut().zip(parts) {
+        *slot = u8::from_str_radix(part, 16).ok()?;
+    }
+    Some(out)
+}
+
+pub(crate) fn format_mac(mac: [u8; 6]) -> String {
+    format!(
+        "{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+        mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]
+    )
+}
+
+pub(crate) async fn run_cmd(program: &Path, args: &[&str]) -> Result<()> {
+    let output = tokio::process::Command::new(program)
+        .args(args)
+        .output()
+        .await
+        .with_context(|| format!("执行 {} 失败", program.display()))?;
+    ensure!(
+        output.status.success(),
+        "{} {:?} 失败：{}",
+        program.display(),
+        args,
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cap_eff_parser_validates_net_admin_and_net_raw() {
+        let sample = "Name:\thyperclix-p2pd\nCapEff:\t0000000000003000\n";
+        let eff = parse_cap_eff(sample).unwrap();
+        let needed = (1u64 << CAP_NET_ADMIN_BIT) | (1u64 << CAP_NET_RAW_BIT);
+        assert_eq!(eff & needed, needed);
+        assert_eq!(
+            parse_cap_eff("CapEff:\t0000000000001000\n").unwrap() & needed,
+            1 << 12
+        );
+    }
+
+    #[test]
+    fn validate_params_station_enforces_ifnamsiz_and_rejects_traversal() {
+        for ok_name in ["wlp1s0", "wlan0.1", "wlx001122334455", "a", "eth0_a-1"] {
+            validate_params(ok_name, "DIRECT-ab-Phone", "12345678")
+                .unwrap_or_else(|e| panic!("expected {ok_name:?} to be valid: {e:#}"));
+        }
+        for bad_name in [
+            "",
+            ".",
+            "..",
+            "-x",
+            "../foo",
+            "wlp1s0/foo",
+            "a234567890123456", // 16 chars > IFNAMSIZ - 1
+            "hcp2p0",
+            ".hidden",
+            "_wlan0",
+        ] {
+            assert!(
+                validate_params(bad_name, "DIRECT-ab-Phone", "12345678").is_err(),
+                "expected {bad_name:?} to be rejected"
+            );
+        }
+    }
+}

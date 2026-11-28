@@ -1,0 +1,587 @@
+//! libav demux/decode loop with VA-API hardware decode (automatic software fallback),
+//! zero-swscale NV12/YUV420P planar packing for GPU WebGL2 shaders, clocking and frame queue.
+use super::{
+    Control, PlaybackOptions, VideoFrame, VideoPixelFormat,
+    audio::{AudioDecoder, audio_playback},
+    audio_queue,
+    v4l2::VirtualCamera,
+};
+use crate::Result;
+use anyhow::{Context, ensure};
+use ffmpeg_next as av;
+use std::{
+    sync::{Arc, atomic::Ordering},
+    time::Instant,
+};
+
+fn discover_vaapi_nodes() -> Vec<(std::ffi::CString, String)> {
+    let mut paths: Vec<String> = std::fs::read_dir("/dev/dri")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            name.starts_with("renderD")
+                .then(|| format!("/dev/dri/{name}"))
+        })
+        .collect();
+    paths.sort();
+    if paths.is_empty() {
+        paths.push("/dev/dri/renderD128".into());
+    }
+    paths
+        .into_iter()
+        .filter_map(|p| std::ffi::CString::new(p.as_str()).ok().map(|c| (c, p)))
+        .collect()
+}
+
+fn create_vaapi_device() -> Option<(*mut av::ffi::AVBufferRef, String)> {
+    for (path, label) in discover_vaapi_nodes() {
+        let mut device: *mut av::ffi::AVBufferRef = std::ptr::null_mut();
+        let rc = unsafe {
+            av::ffi::av_hwdevice_ctx_create(
+                &mut device,
+                av::ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI,
+                path.as_ptr(),
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if rc == 0 && !device.is_null() {
+            return Some((device, label));
+        }
+    }
+    let mut device: *mut av::ffi::AVBufferRef = std::ptr::null_mut();
+    let rc = unsafe {
+        av::ffi::av_hwdevice_ctx_create(
+            &mut device,
+            av::ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI,
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc == 0 && !device.is_null() {
+        return Some((device, "default DRM node".into()));
+    }
+    None
+}
+
+/// Probe whether Linux VA-API hardware video decoding can be initialized on this host.
+pub fn probe_vaapi() -> Option<String> {
+    let _ = av::init();
+    let (mut device, label) = create_vaapi_device()?;
+    unsafe {
+        av::ffi::av_buffer_unref(&mut device);
+    }
+    Some(format!("VA-API ({label})"))
+}
+
+unsafe extern "C" fn vaapi_get_format(
+    _ctx: *mut av::ffi::AVCodecContext,
+    pix_fmts: *const av::ffi::AVPixelFormat,
+) -> av::ffi::AVPixelFormat {
+    if pix_fmts.is_null() {
+        return av::ffi::AVPixelFormat::AV_PIX_FMT_NONE;
+    }
+    let mut cur = pix_fmts;
+    let first = unsafe { *cur };
+    while unsafe { *cur } != av::ffi::AVPixelFormat::AV_PIX_FMT_NONE {
+        if unsafe { *cur } == av::ffi::AVPixelFormat::AV_PIX_FMT_VAAPI {
+            return av::ffi::AVPixelFormat::AV_PIX_FMT_VAAPI;
+        }
+        cur = unsafe { cur.add(1) };
+    }
+    first
+}
+
+/// Shared libav `send_packet`/EAGAIN handling for video and audio decoders.
+/// EAGAIN leaves this input unconsumed: drain output, then submit it again.
+pub(super) fn send_decoder_packet(
+    decoder: &mut av::codec::decoder::Opened,
+    packet: Option<&av::Packet>,
+) -> std::result::Result<bool, av::Error> {
+    let sent = match packet {
+        Some(packet) => decoder.send_packet(packet),
+        None => decoder.send_eof(),
+    };
+    match sent {
+        Ok(()) => Ok(true),
+        Err(av::Error::Eof) if packet.is_none() => Ok(true),
+        Err(av::Error::Other { errno }) if errno == libc::EAGAIN => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+struct JoinGuard {
+    decoder: Option<AudioDecoder>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for JoinGuard {
+    fn drop(&mut self) {
+        // Close the audio queue sender first so `audio_rx.recv()` unblocks before joining.
+        self.decoder = None;
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn open_video_decoder(
+    parameters: &av::codec::Parameters,
+    use_vaapi: bool,
+) -> Result<(av::codec::decoder::Video, Option<String>)> {
+    let mut context = av::codec::context::Context::from_parameters(parameters.clone())
+        .context("create video decoder context")?;
+    let vaapi_attached = if use_vaapi && let Some((mut hw_dev, hw_label)) = create_vaapi_device() {
+        unsafe {
+            let raw_ctx = context.as_mut_ptr();
+            (*raw_ctx).hw_device_ctx = av::ffi::av_buffer_ref(hw_dev);
+            (*raw_ctx).get_format = Some(vaapi_get_format);
+            av::ffi::av_buffer_unref(&mut hw_dev);
+        }
+        Some(hw_label)
+    } else {
+        None
+    };
+    context.set_threading(av::codec::threading::Config {
+        kind: av::codec::threading::Type::Slice,
+        count: 2,
+    });
+    let decoder = context.decoder().video().context("open video decoder")?;
+    Ok((decoder, vaapi_attached))
+}
+
+fn fallback_to_software_decoder(
+    parameters: &av::codec::Parameters,
+    control: &Arc<Control>,
+    vaapi_attached: &mut Option<String>,
+    first_video_frame: &mut bool,
+    stage: &str,
+    err: impl std::fmt::Display,
+) -> Result<av::codec::decoder::Video> {
+    tracing::warn!(
+        "[media={:p}] VA-API runtime failure during {stage} ({err}); falling back to software decoder",
+        Arc::as_ptr(control)
+    );
+    let (sw_decoder, _) =
+        open_video_decoder(parameters, false).context("open fallback software video decoder")?;
+    *vaapi_attached = None;
+    *first_video_frame = true;
+    control.recovering_video.store(true, Ordering::Release);
+    {
+        let mut shared = control.shared.lock().unwrap();
+        shared.stats.hw_decoder = None;
+        shared.stats.waiting_for_video_keyframe = true;
+    }
+    control.request_keyframe();
+    Ok(sw_decoder)
+}
+
+pub(super) fn decode(
+    mut input: av::format::context::Input,
+    options: &PlaybackOptions,
+    control: &Arc<Control>,
+) -> Result<()> {
+    let video = input
+        .streams()
+        .best(av::media::Type::Video)
+        .context("media has no video stream")?;
+    let video_index = video.index();
+    let video_base: f64 = video.time_base().into();
+    let parameters = video.parameters();
+    let raw_parameters = unsafe { &*parameters.as_ptr() };
+    tracing::info!(
+        "[media={:p}] demux={:p} video_stream={video_index} codec={:?} parameters={}x{} extradata={} time_base={video_base}",
+        Arc::as_ptr(control),
+        unsafe { input.as_ptr() },
+        parameters.id(),
+        raw_parameters.width,
+        raw_parameters.height,
+        raw_parameters.extradata_size
+    );
+    let (mut decoder, mut vaapi_attached) = if options.hw_decode {
+        match open_video_decoder(&parameters, true) {
+            Ok(pair) => pair,
+            Err(vaapi_err) => {
+                tracing::warn!(
+                    "[media={:p}] VA-API video decoder open failed ({vaapi_err:#}); falling back to software decoder",
+                    Arc::as_ptr(control)
+                );
+                open_video_decoder(&parameters, false).context("open software video decoder")?
+            }
+        }
+    } else {
+        open_video_decoder(&parameters, false).context("open software video decoder")?
+    };
+    tracing::info!(
+        "[media={:p}] video_decoder={:p} vaapi_attached={vaapi_attached:?}",
+        Arc::as_ptr(control),
+        unsafe { decoder.as_ptr() }
+    );
+    let mut output = VideoOutput::default();
+    let audio = if options.audio {
+        input
+            .streams()
+            .best(av::media::Type::Audio)
+            .map(|s| (s.index(), f64::from(s.time_base()), s.parameters()))
+    } else {
+        None
+    };
+    let (audio_tx, audio_rx) = audio_queue::channel(12);
+    let audio_control = control.clone();
+    let audio_device = options.audio_device.clone();
+    let audio_decoder = audio.as_ref().and_then(|(_, base, parameters)| {
+        match AudioDecoder::new(parameters.clone(), *base, audio_tx, control.clone()) {
+            Ok(decoder) => Some(decoder),
+            Err(error) => {
+                control.audio_failed(format!("Audio decoder: {error:#}"));
+                None
+            }
+        }
+    });
+    let audio_thread = audio_decoder.as_ref().map(|_| {
+        std::thread::spawn(move || {
+            if let Err(e) = audio_playback(&audio_rx, &audio_device, &audio_control) {
+                audio_control.audio_failed(format!("Audio: {e:#}"));
+            }
+        })
+    });
+    let mut audio_guard = JoinGuard {
+        decoder: audio_decoder,
+        handle: audio_thread,
+    };
+    let mut packet = av::Packet::empty();
+    let mut frame = av::frame::Video::empty();
+    let mut sw_frame = av::frame::Video::empty();
+    let mut first_video_frame = true;
+    while !control.stopped.load(Ordering::Acquire) {
+        let eof = match packet.read(&mut input) {
+            Ok(()) => false,
+            Err(av::Error::Eof) => true,
+            Err(e) => return Err(e).context("demux read_packet"),
+        };
+        if eof || packet.stream() == video_index {
+            let mut retried_sw = false;
+            'packet: loop {
+                let accepted = match send_decoder_packet(&mut decoder, (!eof).then_some(&packet)) {
+                    Ok(accepted) => accepted,
+                    Err(av::Error::InvalidData) if !eof => {
+                        control.recover_video("video decoder rejected compressed data");
+                        true
+                    }
+                    Err(error) if vaapi_attached.is_some() => {
+                        decoder = fallback_to_software_decoder(
+                            &parameters,
+                            control,
+                            &mut vaapi_attached,
+                            &mut first_video_frame,
+                            "send_packet",
+                            error,
+                        )?;
+                        if !eof && !retried_sw {
+                            retried_sw = true;
+                            continue 'packet;
+                        }
+                        break 'packet;
+                    }
+                    Err(error) => return Err(error).context("video send_packet"),
+                };
+                let mut received = 0;
+                loop {
+                    match decoder.receive_frame(&mut frame) {
+                        Ok(()) => {}
+                        Err(av::Error::Eof) => break,
+                        Err(av::Error::Other { errno }) if errno == libc::EAGAIN => break,
+                        Err(av::Error::InvalidData) if !eof => {
+                            control.recover_video("video decoder rejected compressed data");
+                            received += 1;
+                            continue;
+                        }
+                        Err(error) if vaapi_attached.is_some() => {
+                            decoder = fallback_to_software_decoder(
+                                &parameters,
+                                control,
+                                &mut vaapi_attached,
+                                &mut first_video_frame,
+                                "receive_frame",
+                                error,
+                            )?;
+                            if !eof && !retried_sw {
+                                retried_sw = true;
+                                continue 'packet;
+                            }
+                            break 'packet;
+                        }
+                        Err(error) => return Err(error).context("video receive_frame"),
+                    }
+                    let decoded_at = Instant::now();
+                    let pts = frame
+                        .timestamp()
+                        .or_else(|| frame.pts())
+                        .map(|p| p as f64 * video_base);
+                    let is_key = frame.is_key();
+                    let frame_pts = frame.pts();
+
+                    let (active_frame, used_hw) = if frame.format() == av::format::Pixel::VAAPI {
+                        let transfer_rc = unsafe {
+                            av::ffi::av_frame_unref(sw_frame.as_mut_ptr());
+                            let rc = av::ffi::av_hwframe_transfer_data(
+                                sw_frame.as_mut_ptr(),
+                                frame.as_ptr(),
+                                0,
+                            );
+                            if rc == 0 {
+                                let _ = av::ffi::av_frame_copy_props(
+                                    sw_frame.as_mut_ptr(),
+                                    frame.as_ptr(),
+                                );
+                            }
+                            rc
+                        };
+                        if transfer_rc != 0 {
+                            if vaapi_attached.is_some() {
+                                decoder = fallback_to_software_decoder(
+                                    &parameters,
+                                    control,
+                                    &mut vaapi_attached,
+                                    &mut first_video_frame,
+                                    "av_hwframe_transfer_data",
+                                    format!("error code {transfer_rc}"),
+                                )?;
+                                if !eof && !retried_sw {
+                                    retried_sw = true;
+                                    continue 'packet;
+                                }
+                                break 'packet;
+                            }
+                            anyhow::bail!("VA-API hwframe transfer failed: {transfer_rc}");
+                        }
+                        (&sw_frame, true)
+                    } else {
+                        (&frame, false)
+                    };
+
+                    if first_video_frame {
+                        first_video_frame = false;
+                        control.shared.lock().unwrap().stats.hw_decoder =
+                            used_hw.then(|| "VA-API".to_owned());
+                        tracing::info!(
+                            "[media={:p}] first decoded video: {}x{} fmt={:?} hw={} pts={pts:?}",
+                            Arc::as_ptr(control),
+                            active_frame.width(),
+                            active_frame.height(),
+                            active_frame.format(),
+                            used_hw,
+                        );
+                    }
+                    received += 1;
+                    let is_corrupt = unsafe {
+                        let raw = &*active_frame.as_ptr();
+                        (raw.flags & av::ffi::AV_FRAME_FLAG_CORRUPT) != 0
+                            || raw.decode_error_flags != 0
+                    };
+                    if is_corrupt {
+                        control.recover_video("decoded video frame flagged corrupt");
+                        if !is_key {
+                            continue;
+                        }
+                    } else if is_key && control.recovering_video.swap(false, Ordering::AcqRel) {
+                        control
+                            .shared
+                            .lock()
+                            .unwrap()
+                            .stats
+                            .waiting_for_video_keyframe = false;
+                        tracing::info!(
+                            "[media={:p}] video keyframe decoded: {}x{} pts={:?}",
+                            Arc::as_ptr(control),
+                            active_frame.width(),
+                            active_frame.height(),
+                            frame_pts
+                        );
+                    }
+                    output.push(active_frame, pts, decoded_at, control, options)?;
+                }
+                if accepted {
+                    break;
+                }
+                ensure!(received > 0, "Video decoder returned EAGAIN without output");
+            }
+        }
+        if (eof
+            || audio
+                .as_ref()
+                .is_some_and(|(index, _, _)| *index == packet.stream()))
+            && let Some(track) = audio_guard.decoder.as_mut()
+            && let Err(error) = track.decode_packet((!eof).then_some(&packet))
+        {
+            control.audio_failed(format!("Audio decoder: {error:#}"));
+            audio_guard.decoder = None;
+        }
+        if eof {
+            break;
+        }
+    }
+    drop(audio_guard);
+    Ok(())
+}
+
+#[derive(Default)]
+struct VideoOutput {
+    scaler: Option<(
+        (av::format::Pixel, u32, u32),
+        av::software::scaling::Context,
+    )>,
+    sink: Option<VirtualCamera>,
+}
+
+fn copy_plane(dst: &mut Vec<u8>, src: &[u8], stride: usize, row_bytes: usize, rows: usize) {
+    if stride == row_bytes {
+        let len = row_bytes.saturating_mul(rows);
+        let available = len.min(src.len());
+        dst.extend_from_slice(&src[..available]);
+        if available < len {
+            dst.resize(dst.len() + (len - available), 0);
+        }
+    } else {
+        for r in 0..rows {
+            let start = r.saturating_mul(stride).min(src.len());
+            let end = start.saturating_add(row_bytes).min(src.len());
+            let copied = end - start;
+            dst.extend_from_slice(&src[start..end]);
+            if copied < row_bytes {
+                dst.resize(dst.len() + (row_bytes - copied), 0);
+            }
+        }
+    }
+}
+
+fn pack_nv12(frame: &av::frame::Video) -> Vec<u8> {
+    let w = frame.width() as usize;
+    let h = frame.height() as usize;
+    let uv_h = h.div_ceil(2);
+    let uv_row = w.div_ceil(2) * 2;
+    let mut out = Vec::with_capacity(w * h + uv_row * uv_h);
+    copy_plane(&mut out, frame.data(0), frame.stride(0), w, h);
+    copy_plane(&mut out, frame.data(1), frame.stride(1), uv_row, uv_h);
+    out
+}
+
+fn pack_yuv420p(frame: &av::frame::Video) -> Vec<u8> {
+    let w = frame.width() as usize;
+    let h = frame.height() as usize;
+    let cw = w.div_ceil(2);
+    let ch = h.div_ceil(2);
+    let mut out = Vec::with_capacity(w * h + cw * ch * 2);
+    copy_plane(&mut out, frame.data(0), frame.stride(0), w, h);
+    copy_plane(&mut out, frame.data(1), frame.stride(1), cw, ch);
+    copy_plane(&mut out, frame.data(2), frame.stride(2), cw, ch);
+    out
+}
+
+impl VideoOutput {
+    fn push(
+        &mut self,
+        frame: &av::frame::Video,
+        pts: Option<f64>,
+        decoded_at: Instant,
+        control: &Arc<Control>,
+        options: &PlaybackOptions,
+    ) -> Result<()> {
+        let width = frame.width();
+        let height = frame.height();
+        let format = frame.format();
+        let full_range =
+            format == av::format::Pixel::YUVJ420P || frame.color_range() == av::color::Range::JPEG;
+
+        let (pixel_format, packed) = match format {
+            av::format::Pixel::NV12 => (VideoPixelFormat::Nv12, pack_nv12(frame)),
+            av::format::Pixel::YUV420P | av::format::Pixel::YUVJ420P => {
+                (VideoPixelFormat::Yuv420p, pack_yuv420p(frame))
+            }
+            _ => {
+                let definition = (format, width, height);
+                if self.scaler.as_ref().is_none_or(|(d, _)| *d != definition) {
+                    self.scaler = Some((
+                        definition,
+                        av::software::scaling::Context::get(
+                            format,
+                            width,
+                            height,
+                            av::format::Pixel::YUV420P,
+                            width,
+                            height,
+                            av::software::scaling::flag::Flags::BILINEAR,
+                        )
+                        .context("create video YUV420P converter")?,
+                    ));
+                }
+                let mut yuv = av::frame::Video::empty();
+                self.scaler
+                    .as_mut()
+                    .unwrap()
+                    .1
+                    .run(frame, &mut yuv)
+                    .context("convert video frame to YUV420P")?;
+                (VideoPixelFormat::Yuv420p, pack_yuv420p(&yuv))
+            }
+        };
+
+        let mut shared = control.shared.lock().unwrap();
+        let pts = pts.unwrap_or(0.0);
+        // Live mirroring keeps a short 3-frame ring so latency stays minimal and audio
+        // hiccups/volume adjustments can never stall or back up video presentation.
+        while shared.frames.len() >= 3 {
+            shared.frames.pop_front();
+            shared.stats.dropped_video_frames += 1;
+        }
+        shared.frames.push_back(VideoFrame {
+            width,
+            height,
+            format: pixel_format,
+            full_range,
+            data: packed,
+            pts_seconds: pts,
+            decoded_at,
+        });
+        shared.stats.decoded_frames += 1;
+        shared.stats.width = width;
+        shared.stats.height = height;
+        drop(shared);
+        if let Some(path) = &options.v4l2_device {
+            if self
+                .sink
+                .as_ref()
+                .is_none_or(|s| s.width != width || s.height != height)
+            {
+                self.sink = None;
+                self.sink = Some(VirtualCamera::new(path, width, height)?);
+            }
+            self.sink.as_mut().unwrap().write(frame)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copy_plane_strips_row_stride_padding() {
+        let src = vec![
+            1, 2, 3, 4, 99, 99, // row 0 (stride 6, width 4)
+            5, 6, 7, 8, 99, 99, // row 1
+        ];
+        let mut dst = Vec::new();
+        copy_plane(&mut dst, &src, 6, 4, 2);
+        assert_eq!(dst, vec![1, 2, 3, 4, 5, 6, 7, 8]);
+    }
+
+    #[test]
+    fn probe_vaapi_completes_safely() {
+        let _ = probe_vaapi();
+    }
+}

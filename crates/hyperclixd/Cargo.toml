@@ -1,0 +1,30 @@
+[package]
+name = "hyperclixd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Unprivileged systemd --user session daemon for HyperClix (xyz.zeroform.HyperClix.Daemon)"
+
+[dependencies]
+hyperclix-core.workspace = true
+hyperclix-ipc.workspace = true
+hyperclix-media = { path = "../hyperclix-media", default-features = false }
+
+anyhow.workspace = true
+clap.workspace = true
+directories.workspace = true
+image.workspace = true
+ksni.workspace = true
+libc.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+wl-clipboard-rs.workspace = true
+x11rb.workspace = true
+zbus.workspace = true
+
+[lints]
+workspace = true

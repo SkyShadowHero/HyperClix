@@ -1,0 +1,334 @@
+//! Frozen `xyz.zeroform.HyperClix` D-Bus / App ID identifiers, IPC DTOs and Session D-Bus client.
+use serde::{Deserialize, Serialize};
+use std::net::Ipv4Addr;
+
+mod client;
+pub use client::DaemonClient;
+
+/// Freedesktop / GTK4 Application ID.
+pub const APP_ID: &str = "xyz.zeroform.HyperClix";
+
+/// Unprivileged `systemd --user` daemon (`hyperclixd`) Session D-Bus name.
+pub const DAEMON_BUS_NAME: &str = "xyz.zeroform.HyperClix.Daemon";
+/// Session D-Bus object path for `hyperclixd`.
+pub const DAEMON_OBJECT_PATH: &str = "/xyz/zeroform/HyperClix/Daemon";
+/// Session D-Bus interface name for `hyperclixd`.
+pub const DAEMON_INTERFACE: &str = "xyz.zeroform.HyperClix.Daemon";
+
+/// Sandboxed non-root P2P daemon (`hyperclix-p2pd`) System D-Bus name.
+pub const P2P_BUS_NAME: &str = "xyz.zeroform.HyperClix.P2P";
+/// System D-Bus object path for `hyperclix-p2pd`.
+pub const P2P_OBJECT_PATH: &str = "/xyz/zeroform/HyperClix/P2P";
+/// System D-Bus interface name for `hyperclix-p2pd`.
+pub const P2P_INTERFACE: &str = "xyz.zeroform.HyperClix.P2P";
+/// Polkit action checked by `hyperclix-p2pd` before creating an isolated `hcp2pN` interface.
+pub const P2P_POLKIT_ACTION: &str = "xyz.zeroform.hyperclix.p2p.join";
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AccountSummary {
+    pub id: String,
+    pub user_id: String,
+    pub device_type: u32,
+    pub profile: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub active: bool,
+    pub directory: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SessionSummary {
+    pub connected: bool,
+    pub state: String,
+    pub link_kind: Option<String>,
+    pub local_ip: Option<Ipv4Addr>,
+    pub peer_ip: Option<Ipv4Addr>,
+    #[serde(default)]
+    pub peer_port: Option<u16>,
+    pub peer_name: String,
+    pub clipboard_enabled: bool,
+    pub relay_enabled: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct InterfaceDto {
+    pub name: String,
+    pub address: Ipv4Addr,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DeviceEndpointDto {
+    pub local_ip: Ipv4Addr,
+    pub ip: Ipv4Addr,
+    pub port: u16,
+    pub name: String,
+    pub device_type: Option<u32>,
+    #[serde(default)]
+    pub instance: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PhoneAppDto {
+    pub package: String,
+    pub name: String,
+    pub icon: Vec<u8>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BleDeviceDto {
+    pub address: String,
+    pub address_type: String,
+    pub name: String,
+    pub rssi: Option<i16>,
+    pub paired: bool,
+    pub same_account: Option<bool>,
+    pub device_type: u8,
+    #[serde(default)]
+    pub advertising_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ScreenStreamMeta {
+    pub stream_id: String,
+    pub session_id: u64,
+    pub screen_id: u32,
+    pub width: u32,
+    pub height: u32,
+    pub real_width: u32,
+    pub real_height: u32,
+    pub landscape: bool,
+    pub package: String,
+    pub app_name: String,
+    pub hint: String,
+    pub focus_muted: bool,
+    #[serde(default)]
+    pub link_kind: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenConfigDto {
+    pub session_id: u64,
+    pub screen_id: u32,
+    pub width: u32,
+    pub height: u32,
+    pub real_width: u32,
+    pub real_height: u32,
+    pub landscape: bool,
+    pub app_name: String,
+    pub configuration: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CameraStreamMeta {
+    pub stream_id: String,
+    pub camera_id: String,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub hint: String,
+    #[serde(default)]
+    pub link_kind: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ScreenInputDto {
+    Mouse {
+        action: u32,
+        state: u32,
+        x: i32,
+        y: i32,
+        scroll: i32,
+    },
+    Key {
+        code: u32,
+        meta: u32,
+        down: bool,
+    },
+    Text {
+        text: String,
+    },
+    Back,
+    Home,
+    Recents,
+    AudioActive {
+        active: bool,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct QrLoginInfo {
+    pub image_path: String,
+    pub expires_in_secs: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClipboardFileDto {
+    pub path: String,
+    pub mime_type: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClipboardContentDto {
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub html: Option<String>,
+    #[serde(default)]
+    pub files: Vec<ClipboardFileDto>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClipboardHistoryEntry {
+    pub direction: String,
+    pub timestamp_ms: u64,
+    pub content: ClipboardContentDto,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnvCheckDto {
+    pub daemon_ok: bool,
+    pub bluetooth_ok: bool,
+    pub bluetooth_detail: String,
+    pub wifi_interfaces: Vec<String>,
+    pub max_managed_concurrent: u32,
+    pub wifi_concurrent_p2p_ok: bool,
+    pub wifi_concurrency_detail: String,
+    pub p2p_available: bool,
+    pub wayland_clipboard_ok: bool,
+    pub wayland_clipboard_detail: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RelayKind {
+    /// A normal Android application that can be opened as a Mirror app screen.
+    Mirror,
+    Browser,
+    Office,
+    Intent,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelayApp {
+    pub package: String,
+    pub name: String,
+    pub description: String,
+    pub icon: Vec<u8>,
+    pub kind: RelayKind,
+    pub is_relay: bool,
+    pub hide_icon: bool,
+    pub support_sub_screen: bool,
+    pub support_handoff: bool,
+    pub support_pin: bool,
+    pub unregister: bool,
+    pub start_time: i64,
+    pub send_time: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RelayContent {
+    Browser {
+        url: String,
+        url_type: u32,
+        cookie_len: usize,
+        targets: Vec<String>,
+        package: String,
+        session_id: u64,
+    },
+    Office {
+        office_type: u32,
+        url: String,
+        path: String,
+        size: u64,
+        progress_page: u32,
+        progress_range: u32,
+        progress_string: String,
+        package: String,
+        session_id: u64,
+    },
+    Intent {
+        uri: String,
+        signature_len: usize,
+        targets: Vec<String>,
+        package: String,
+        session_id: u64,
+    },
+}
+
+impl RelayContent {
+    pub fn package(&self) -> &str {
+        match self {
+            Self::Browser { package, .. }
+            | Self::Office { package, .. }
+            | Self::Intent { package, .. } => package,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelayStateDto {
+    pub enabled: bool,
+    pub app: Option<RelayApp>,
+    pub content: Option<RelayContent>,
+    pub channel_id: Option<u32>,
+    pub link_kind: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RelayEventDto {
+    AppChanged { app: Option<RelayApp> },
+    Content { content: RelayContent },
+    MirrorRequested { session_id: u64 },
+    AttachRequested { session_id: u64 },
+    Closed { reason: String },
+    Error { error: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RelayOpenResult {
+    External { target: String },
+    File { path: String },
+    App { package: String, name: String },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ipc_dtos_round_trip_json() {
+        let clip = ClipboardContentDto {
+            text: Some("hello".into()),
+            html: Some("<b>hello</b>".into()),
+            files: vec![ClipboardFileDto {
+                path: "/tmp/a.png".into(),
+                mime_type: "image/png".into(),
+            }],
+        };
+        let encoded = serde_json::to_string(&clip).unwrap();
+        assert_eq!(
+            serde_json::from_str::<ClipboardContentDto>(&encoded).unwrap(),
+            clip
+        );
+
+        let relay_open = RelayOpenResult::App {
+            package: "com.example.app".into(),
+            name: "Example".into(),
+        };
+        let encoded = serde_json::to_string(&relay_open).unwrap();
+        assert_eq!(
+            serde_json::from_str::<RelayOpenResult>(&encoded).unwrap(),
+            relay_open
+        );
+
+        let relay_event = RelayEventDto::AttachRequested { session_id: 42 };
+        let encoded = serde_json::to_string(&relay_event).unwrap();
+        assert_eq!(
+            serde_json::from_str::<RelayEventDto>(&encoded).unwrap(),
+            relay_event
+        );
+    }
+}

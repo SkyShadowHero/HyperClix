@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=HyperClix
+GenericName=Phone Continuity Client
+GenericName[zh_CN]=跨设备互联客户端
+Comment=Unofficial Linux client compatible with Xiaomi HyperConnect (screen mirroring, file transfer, clipboard, camera)
+Comment[zh_CN]=第三方 Linux 跨设备互联客户端（兼容小米澎湃互联协议）
+Exec=hyperclix-ui
+Icon=xyz.zeroform.HyperClix
+Terminal=false
+Categories=Network;Utility;
+StartupNotify=true
+StartupWMClass=xyz.zeroform.HyperClix

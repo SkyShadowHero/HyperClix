@@ -1,0 +1,25 @@
+[package]
+name = "hyperclix-media"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "HyperClix WFD RTSP/RTP bridge and optional libav/ALSA/V4L2 playback pipeline"
+
+[features]
+default = ["decode"]
+decode = ["dep:ffmpeg-next", "dep:alsa", "dep:libc"]
+
+[dependencies]
+anyhow.workspace = true
+openssl.workspace = true
+socket2.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+ffmpeg-next = { workspace = true, optional = true }
+alsa = { workspace = true, optional = true }
+libc = { workspace = true, optional = true }
+
+[lints]
+workspace = true

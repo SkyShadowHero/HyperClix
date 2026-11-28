@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=xyz.zeroform.HyperClix.Daemon
+Exec=/usr/bin/hyperclixd
+SystemdService=hyperclixd.service
