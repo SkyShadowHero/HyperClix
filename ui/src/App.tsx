@@ -28,7 +28,7 @@ import { AppsView } from './views/AppsView';
 import { FilesView, type TransferUiState } from './views/FilesView';
 import { ClipboardView } from './views/ClipboardView';
 import { CameraView } from './views/CameraView';
-import { SettingsView } from './views/SettingsLogsView';
+import { SettingsView } from './views/SettingsView';
 import { LogsView } from './views/LogsView';
 import { ViewerWindow } from './views/ViewerWindow';
 

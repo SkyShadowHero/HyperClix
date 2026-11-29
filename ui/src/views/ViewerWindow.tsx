@@ -72,7 +72,9 @@ export function ViewerWindow({ streamId }: ViewerWindowProps) {
   const [imePos, setImePos] = useState<Point>({ x: 16, y: 50 });
   const [preedit, setPreedit] = useState('');
   const [dropping, setDropping] = useState(false);
+  const [dropError, setDropError] = useState<string | null>(null);
   const [fatalError, setFatalError] = useState<string | null>(null);
+  const dropErrorTimerRef = useRef<number | null>(null);
 
   const lastGainBpRef = useRef(5000);
   const isFullscreenRef = useRef(false);
@@ -359,7 +361,17 @@ export function ViewerWindow({ streamId }: ViewerWindowProps) {
           if (mapped && event.payload.paths.length > 0) {
             void api
               .dropFilesToScreen(streamId, event.payload.paths, mapped.x, mapped.y)
-              .catch((err) => console.error('[viewer] dropFilesToScreen failed:', err));
+              .catch((err) => {
+                if (disposed) return;
+                setDropError(String(err));
+                if (dropErrorTimerRef.current !== null) {
+                  window.clearTimeout(dropErrorTimerRef.current);
+                }
+                dropErrorTimerRef.current = window.setTimeout(() => {
+                  dropErrorTimerRef.current = null;
+                  setDropError(null);
+                }, 4000);
+              });
           }
         }
       })
@@ -372,6 +384,10 @@ export function ViewerWindow({ streamId }: ViewerWindowProps) {
       });
     return () => {
       disposed = true;
+      if (dropErrorTimerRef.current !== null) {
+        window.clearTimeout(dropErrorTimerRef.current);
+        dropErrorTimerRef.current = null;
+      }
       unlisten?.();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -772,6 +788,19 @@ export function ViewerWindow({ streamId }: ViewerWindowProps) {
           <div className="absolute inset-3 z-40 rounded-[10px] bg-black/55 backdrop-blur-[2px] border border-dashed border-white/40 flex flex-col items-center justify-center gap-2 text-white pointer-events-none">
             <Upload size={20} />
             <span className="text-xs font-medium">{t('viewer.dropHint')}</span>
+          </div>
+        )}
+
+        {dropError && (
+          <div
+            className="absolute bottom-3 left-1/2 -translate-x-1/2 z-40 max-w-[90%] rounded-[8px] px-3 py-1.5 text-[11px] truncate pointer-events-none"
+            style={{
+              background: 'rgba(18, 18, 22, 0.9)',
+              border: '1px solid var(--hc-danger)',
+              color: 'var(--hc-danger)',
+            }}
+          >
+            {dropError}
           </div>
         )}
       </div>
