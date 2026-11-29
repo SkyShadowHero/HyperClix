@@ -47,8 +47,8 @@ interface DashboardViewProps {
   latestClipboard: ClipboardHistoryEntry | null;
   onScan: () => void;
   onConnectDevice: (dev: DiscoveredDevice) => void;
-  onConnectBleP2p: (dev: BleDeviceDto) => void;
-  onConnectBleLan: (dev: BleDeviceDto) => void;
+  onConnectBleP2p: (address: string, name?: string) => void;
+  onConnectBleLan: (address: string, name?: string) => void;
   onConnectLan: (peerIp: string, port: number, name?: string, localIp?: string) => void;
   onCancelConnect: () => void;
   onReconnectLast: () => void;
@@ -210,6 +210,29 @@ export function DashboardView({
                 </div>
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
+                {debugMode && lastDevice.ble_address && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={connecting}
+                      onClick={() => onConnectBleLan(lastDevice.ble_address!, lastDevice.name)}
+                      className="ln-btn-sec px-2.5 py-1.5 text-xs flex items-center gap-1"
+                    >
+                      <Wifi size={12} />
+                      <span>BLE → LAN</span>
+                    </button>
+                    {isPcProfile && (
+                      <button
+                        type="button"
+                        disabled={connecting || !selectedWifi}
+                        onClick={() => onConnectBleP2p(lastDevice.ble_address!, lastDevice.name)}
+                        className="ln-btn-sec px-2.5 py-1.5 text-xs"
+                      >
+                        BLE → P2P
+                      </button>
+                    )}
+                  </>
+                )}
                 <button
                   type="button"
                   disabled={connecting}
@@ -426,20 +449,20 @@ export function DashboardView({
                         <button
                           type="button"
                           disabled={connecting}
-                          onClick={() => onConnectBleLan(dev.ble!)}
-                          className="ln-btn-sec px-3 py-1.5 text-xs flex items-center gap-1.5"
+                          onClick={() => onConnectBleLan(dev.ble!.address, dev.name)}
+                          className="ln-btn-sec px-2.5 py-1.5 text-xs flex items-center gap-1"
                         >
                           <Wifi size={12} />
-                          <span>{t('common.lan')}</span>
+                          <span>BLE → LAN</span>
                         </button>
                         {isPcProfile && (
                           <button
                             type="button"
                             disabled={connecting || !selectedWifi}
-                            onClick={() => onConnectBleP2p(dev.ble!)}
-                            className="ln-btn-sec px-3 py-1.5 text-xs"
+                            onClick={() => onConnectBleP2p(dev.ble!.address, dev.name)}
+                            className="ln-btn-sec px-2.5 py-1.5 text-xs"
                           >
-                            Wi-Fi Direct
+                            BLE → P2P
                           </button>
                         )}
                       </>

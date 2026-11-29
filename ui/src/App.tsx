@@ -773,17 +773,17 @@ function MainApp() {
           latestClipboard={clipboardHistory[0] ?? null}
           onScan={() => void handleScan()}
           onConnectDevice={(dev) => void handleConnectDevice(dev)}
-          onConnectBleP2p={(dev) => {
+          onConnectBleP2p={(address, name) => {
             connectCancelledRef.current = false;
             setConnecting(true);
             void api
-              .connectBleToP2p(dev.address, selectedWifi, config.device_name)
+              .connectBleToP2p(address, selectedWifi, config.device_name)
               .then(async (s) => {
                 setSession(s);
                 await refreshLiveState();
                 await rememberConnectedDevice({
-                  name: dev.name || s.peer_name || dev.address,
-                  ble_address: dev.address,
+                  name: name || s.peer_name || address,
+                  ble_address: address,
                   lan_ip: null,
                   lan_port: null,
                 });
@@ -793,17 +793,17 @@ function MainApp() {
               })
               .finally(() => setConnecting(false));
           }}
-          onConnectBleLan={(dev) => {
+          onConnectBleLan={(address, name) => {
             connectCancelledRef.current = false;
             setConnecting(true);
             void api
-              .connectBleToLan(dev.address, selectedLanIp, config.device_name, selectedWifi)
+              .connectBleToLan(address, selectedLanIp, config.device_name, selectedWifi)
               .then(async (s) => {
                 setSession(s);
                 await refreshLiveState();
                 await rememberConnectedDevice({
-                  name: dev.name || s.peer_name || dev.address,
-                  ble_address: dev.address,
+                  name: name || s.peer_name || address,
+                  ble_address: address,
                   lan_ip: s.peer_ip,
                   lan_port: s.peer_port,
                 });
