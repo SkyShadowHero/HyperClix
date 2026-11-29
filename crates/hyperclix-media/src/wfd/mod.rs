@@ -65,7 +65,7 @@ pub(super) async fn wfd(
     rtp: UdpSocket,
     rtcp: UdpSocket,
     peer: Ipv4Addr,
-    camera: Option<([u8; 16], crate::CameraCodec)>,
+    camera: Option<crate::CameraFeed>,
     tx: mpsc::Sender<Vec<u8>>,
     control: Arc<Control>,
 ) -> Result<()> {
@@ -73,7 +73,7 @@ pub(super) async fn wfd(
     let rtcp_port = rtcp.local_addr()?.port();
     let mut rtp_state = RtpState::new(camera, control.clone(), tx);
     let mut rtsp_state = RtspState::new(
-        wfd_capabilities(port, camera.map(|(key, _)| key)),
+        wfd_capabilities(port, camera),
         port,
         rtcp_port,
         format!(

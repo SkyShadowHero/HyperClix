@@ -82,6 +82,8 @@ pub struct CameraFeed {
     pub port: u16,
     pub key: [u8; 16],
     pub codec: CameraCodec,
+    pub width: u32,
+    pub height: u32,
 }
 
 #[derive(Clone, Debug)]

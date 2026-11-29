@@ -10,13 +10,29 @@ use std::{
 };
 use tokio::{net::TcpStream, sync::mpsc};
 
-pub(super) fn wfd_capabilities(port: u16, key: Option<[u8; 16]>) -> BTreeMap<&'static str, String> {
-    let video_formats = if key.is_some() {
-        // Advertise full CEA + VESA + HH video mode masks for camera preview streams
-        // so all phone-reported preview resolutions (720p, 1080p, 4:3, etc.) negotiate cleanly.
-        "40 00 03 1f 0001ffff 1fffffff 00000fff 00 0000 0000 00 none none"
-    } else {
-        "28 00 03 1f 00000020 00000000 00000000 00 0000 0000 00 none none"
+fn camera_wfd_video_formats(width: u32, height: u32) -> &'static str {
+    // Match the negotiated camera preview resolution strictly in `wfd_video_formats`:
+    // the phone WFD source selects the highest advertised mode, and choosing a different
+    // resolution than `camera/configure` (e.g. 1080p WFD over a 720p camera surface)
+    // causes the phone encoder to emit zero RTP packets.
+    match (width, height) {
+        // CEA bit 5 (1280x720p30, native=0x28) + bit 6 (1280x720p60)
+        (1280, 720) => "28 00 03 1f 00000060 00000000 00000000 00 0000 0000 00 none none",
+        // CEA bit 7 (1920x1080p30) + bit 8 (1920x1080p60, native=0x40)
+        (1920, 1080) => "40 00 03 1f 00000180 00000000 00000000 00 0000 0000 00 none none",
+        // CEA bit 0 (640x480p60, native=0x00)
+        (640, 480) => "00 00 03 1f 00000001 00000000 00000000 00 0000 0000 00 none none",
+        _ => "40 00 03 1f 0001ffff 1fffffff 00000fff 00 0000 0000 00 none none",
+    }
+}
+
+pub(super) fn wfd_capabilities(
+    port: u16,
+    camera: Option<crate::CameraFeed>,
+) -> BTreeMap<&'static str, String> {
+    let video_formats = match camera {
+        Some(feed) => camera_wfd_video_formats(feed.width, feed.height),
+        None => "28 00 03 1f 00000020 00000000 00000000 00 0000 0000 00 none none",
     };
     let mut caps = BTreeMap::from([
         ("wfd_audio_codecs", "AAC 00000001 00".to_string()),
@@ -35,7 +51,7 @@ pub(super) fn wfd_capabilities(port: u16, key: Option<[u8; 16]>) -> BTreeMap<&'s
         ("wfd_standby_resume_capability", "none".into()),
         ("wfd_3d_video_formats", "none".into()),
     ]);
-    if key.is_some() {
+    if camera.is_some() {
         caps.insert(
             "wfd_content_SP_protection",
             crate::camera_ts::WFD_PROTECTION.into(),
@@ -94,13 +110,13 @@ pub(super) struct RtpState {
 
 impl RtpState {
     pub(super) fn new(
-        camera: Option<([u8; 16], crate::CameraCodec)>,
+        camera: Option<crate::CameraFeed>,
         control: Arc<Control>,
         tx: mpsc::Sender<Vec<u8>>,
     ) -> Self {
         Self {
-            camera: camera.map(|(key, _)| crate::camera_ts::PreviewTsDecoder::new(key, 0)),
-            camera_codec: camera.map_or(crate::CameraCodec::H264, |(_, codec)| codec),
+            camera: camera.map(|feed| crate::camera_ts::PreviewTsDecoder::new(feed.key, 0)),
+            camera_codec: camera.map_or(crate::CameraCodec::H264, |feed| feed.codec),
             camera_primed: camera.is_none(),
             camera_started_at: Instant::now(),
             camera_skipped_chunks: 0,
@@ -337,6 +353,12 @@ impl RtspState {
                 for line in message.body.lines() {
                     let name = line.split(':').next().unwrap_or("").trim();
                     if let Some(value) = self.caps.get(name) {
+                        if name == "wfd_video_formats" {
+                            tracing::info!(
+                                "[media={:p}] RTSP GET_PARAMETER reply wfd_video_formats={value}",
+                                Arc::as_ptr(&self.control)
+                            );
+                        }
                         body.push_str(&format!("{name}: {value}\r\n"));
                     }
                 }
@@ -469,5 +491,15 @@ mod tests {
             &[0xff, 0x00, 0x11, 0x22],
             CameraCodec::H265
         ));
+    }
+
+    #[test]
+    fn camera_wfd_formats_match_requested_resolution() {
+        let f720 = camera_wfd_video_formats(1280, 720);
+        assert!(f720.starts_with("28 00 03 1f 00000060 "));
+        let f1080 = camera_wfd_video_formats(1920, 1080);
+        assert!(f1080.starts_with("40 00 03 1f 00000180 "));
+        let f480 = camera_wfd_video_formats(640, 480);
+        assert!(f480.starts_with("00 00 03 1f 00000001 "));
     }
 }

@@ -231,11 +231,19 @@ impl CameraPreview {
         } else {
             crate::media::CameraCodec::H264
         };
+        let (width, height) = self
+            .config
+            .output_streams
+            .first()
+            .map(|s| (s.width, s.height))
+            .unwrap_or((self.options.width, self.options.height));
         crate::media::CameraFeed {
             ip: self.config.ip,
             port: self.config.port,
             key: self.config.key,
             codec,
+            width,
+            height,
         }
     }
     pub async fn close(&self) -> Result<()> {

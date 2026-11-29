@@ -45,21 +45,14 @@ impl WfdBridge {
         feed: CameraFeed,
         peer_writer: StdUnixStream,
     ) -> Result<Self> {
-        Self::start_inner(
-            local_ip,
-            feed.ip,
-            feed.port,
-            Some((feed.key, feed.codec)),
-            peer_writer,
-        )
-        .await
+        Self::start_inner(local_ip, feed.ip, feed.port, Some(feed), peer_writer).await
     }
 
     async fn start_inner(
         local_ip: Ipv4Addr,
         peer: Ipv4Addr,
         port: u16,
-        camera: Option<([u8; 16], super::CameraCodec)>,
+        camera: Option<CameraFeed>,
         peer_writer: StdUnixStream,
     ) -> Result<Self> {
         peer_writer
