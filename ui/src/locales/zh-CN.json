@@ -256,5 +256,18 @@
   "viewer.mute": "静音",
   "viewer.hud": "性能 HUD",
   "viewer.fullscreen": "全屏 (F11)",
-  "viewer.noWebgl2": "当前 WebView 不支持 WebGL2"
+  "viewer.noWebgl2": "当前 WebView 不支持 WebGL2",
+
+  "tray.lan": "局域网",
+  "tray.bluetooth": "蓝牙",
+  "tray.connected": "已连接",
+  "tray.phone": "手机",
+  "tray.notConnected": "未连接手机",
+  "tray.openApp": "打开主界面",
+  "tray.mirrorScreen": "手机桌面投屏",
+  "tray.clipboardSync": "双向剪贴板同步",
+  "tray.appRelay": "应用接力",
+  "tray.openReceived": "打开接收目录",
+  "tray.disconnect": "断开手机连接",
+  "tray.quitDaemon": "退出守护进程"
 }

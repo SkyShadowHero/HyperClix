@@ -78,7 +78,7 @@ pub(crate) struct SessionResources {
     pub cameras: BTreeMap<String, ActiveCamera>,
 }
 
-fn ui_config_path() -> Option<PathBuf> {
+pub(crate) fn ui_config_path() -> Option<PathBuf> {
     if let Some(dirs) = directories::ProjectDirs::from("xyz", "zeroform", "hyperclix") {
         return Some(dirs.config_dir().join("config.json"));
     }

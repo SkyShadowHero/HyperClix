@@ -287,7 +287,10 @@ pub(crate) async fn save_config(
     state: State<'_, UiState>,
     mut cfg: AppConfig,
 ) -> Result<AppConfig, String> {
-    let prev_dir = state.config.lock().await.received_dir.clone();
+    let (prev_dir, prev_lang) = {
+        let guard = state.config.lock().await;
+        (guard.received_dir.clone(), guard.language.clone())
+    };
     let next_dir = cfg.received_dir.trim().to_owned();
     if !next_dir.is_empty() && next_dir != prev_dir.trim() {
         // Validate and apply received_dir with hyperclixd BEFORE committing to disk.
@@ -295,6 +298,7 @@ pub(crate) async fn save_config(
         client.set_received_dir(&next_dir).await.map_err(err_str)?;
         cfg.received_dir = next_dir;
     }
+    let next_lang = cfg.language.trim().to_owned();
     {
         let mut guard = state.config.lock().await;
         // Preserve app window dimensions recorded by viewer windows unless reset explicitly.
@@ -313,6 +317,11 @@ pub(crate) async fn save_config(
         };
         config::save_config(&cfg).map_err(err_str)?;
         *guard = cfg.clone();
+    }
+    if next_lang != prev_lang.trim()
+        && let Ok(client) = state.require_daemon().await
+    {
+        let _ = client.set_language(&next_lang).await;
     }
     let _ = app.emit("config://updated", &cfg);
     Ok(cfg)

@@ -380,6 +380,10 @@ impl DaemonClient {
         self.call_unit("CloseCamera", &(stream_id,)).await
     }
 
+    pub async fn set_language(&self, language: &str) -> Result<()> {
+        self.call_unit("SetLanguage", &(language,)).await
+    }
+
     pub fn connection(&self) -> &Connection {
         &self.connection
     }

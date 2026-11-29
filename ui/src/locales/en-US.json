@@ -256,5 +256,18 @@
   "viewer.mute": "Mute",
   "viewer.hud": "Performance HUD",
   "viewer.fullscreen": "Fullscreen (F11)",
-  "viewer.noWebgl2": "Current WebView does not support WebGL2"
+  "viewer.noWebgl2": "Current WebView does not support WebGL2",
+
+  "tray.lan": "LAN",
+  "tray.bluetooth": "Bluetooth",
+  "tray.connected": "Connected",
+  "tray.phone": "Phone",
+  "tray.notConnected": "Not connected",
+  "tray.openApp": "Open HyperClix",
+  "tray.mirrorScreen": "Mirror Phone Screen",
+  "tray.clipboardSync": "Clipboard Sync",
+  "tray.appRelay": "App Relay",
+  "tray.openReceived": "Open Received Folder",
+  "tray.disconnect": "Disconnect Phone",
+  "tray.quitDaemon": "Quit Daemon"
 }

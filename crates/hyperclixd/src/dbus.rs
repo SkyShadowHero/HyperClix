@@ -46,6 +46,14 @@ impl HyperClixDaemon {
         hyperclix_core::logging::set_level(level).map_err(dbus_err)
     }
 
+    async fn set_language(&self, language: &str) {
+        let tray = self.state.lock().await.tray.clone();
+        if let Some(tray) = tray {
+            let lang = language.to_owned();
+            tray.update(move |t| t.set_language(&lang)).await;
+        }
+    }
+
     async fn shutdown(&self) {
         self.request_shutdown().await;
     }

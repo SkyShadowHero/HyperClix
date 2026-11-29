@@ -1,41 +1,128 @@
 //! Pure-Rust D-Bus `StatusNotifierItem` system tray hosted inside `hyperclixd`.
 //! Keeps quick status & controls available even when `hyperclix-ui` is closed.
-use crate::state::HyperClixDaemon;
+use crate::state::{HyperClixDaemon, ui_config_path};
 use hyperclix_ipc::SessionSummary;
 use ksni::{
     Category, Icon, MenuItem, Status, ToolTip, Tray, TrayMethods,
     menu::{CheckmarkItem, StandardItem},
 };
-use std::process::{Command, Stdio};
+use std::{
+    collections::BTreeMap,
+    process::{Command, Stdio},
+    sync::OnceLock,
+};
 
-fn is_zh_locale() -> bool {
+mod embedded_locales {
+    include!(concat!(env!("OUT_DIR"), "/tray_locales.rs"));
+}
+
+type LocaleTable = BTreeMap<String, BTreeMap<String, String>>;
+
+fn tray_locales() -> &'static LocaleTable {
+    static TABLE: OnceLock<LocaleTable> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut table = LocaleTable::new();
+        for &(code, raw) in embedded_locales::LOCALE_FILES {
+            let Ok(serde_json::Value::Object(map)) = serde_json::from_str(raw) else {
+                continue;
+            };
+            let mut tray_map = BTreeMap::new();
+            for (k, v) in map {
+                if k.starts_with("tray.")
+                    && let serde_json::Value::String(s) = v
+                {
+                    tray_map.insert(k, s);
+                }
+            }
+            if !tray_map.is_empty() {
+                table.insert(code.to_owned(), tray_map);
+            }
+        }
+        table
+    })
+}
+
+fn system_locale_tag() -> String {
     for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
         if let Ok(val) = std::env::var(var) {
             let trimmed = val.trim();
-            if !trimmed.is_empty() {
-                return trimmed.to_ascii_lowercase().starts_with("zh");
+            if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("C") && !trimmed.eq_ignore_ascii_case("POSIX") {
+                let base = trimmed.split(['.', '@']).next().unwrap_or(trimmed);
+                return base.replace('_', "-");
             }
         }
     }
-    false
+    "en-US".to_owned()
 }
 
-fn tr(zh: &'static str, en: &'static str) -> &'static str {
-    if is_zh_locale() { zh } else { en }
+fn resolve_locale(pref: &str) -> String {
+    let table = tray_locales();
+    let trimmed = pref.trim();
+    let raw = if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
+        system_locale_tag()
+    } else {
+        trimmed.replace('_', "-")
+    };
+    let lower = raw.to_ascii_lowercase();
+    if let Some(exact) = table.keys().find(|k| k.to_ascii_lowercase() == lower) {
+        return exact.clone();
+    }
+    let primary = lower.split('-').next().unwrap_or(&lower);
+    if let Some(prefix) = table
+        .keys()
+        .find(|k| k.to_ascii_lowercase().split('-').next() == Some(primary))
+    {
+        return prefix.clone();
+    }
+    if table.contains_key("en-US") {
+        "en-US".to_owned()
+    } else {
+        table.keys().next().cloned().unwrap_or_else(|| "en-US".to_owned())
+    }
+}
+
+fn load_language_from_config() -> String {
+    let Some(path) = ui_config_path() else {
+        return "auto".to_owned();
+    };
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return "auto".to_owned();
+    };
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return "auto".to_owned();
+    };
+    json.get("language")
+        .and_then(|v| v.as_str())
+        .unwrap_or("auto")
+        .to_owned()
+}
+
+fn lookup_tray<'a>(locale: &str, key: &'a str) -> &'a str {
+    let table = tray_locales();
+    if let Some(val) = table.get(locale).and_then(|m| m.get(key)) {
+        return val.as_str();
+    }
+    if let Some(val) = table.get("en-US").and_then(|m| m.get(key)) {
+        return val.as_str();
+    }
+    key
 }
 
 pub(crate) struct HyperClixTray {
     daemon: HyperClixDaemon,
     summary: SessionSummary,
+    locale: String,
     runtime: tokio::runtime::Handle,
 }
 
 impl HyperClixTray {
     pub(crate) async fn spawn(daemon: HyperClixDaemon) -> Option<ksni::Handle<Self>> {
         let summary = daemon.build_session_summary().await;
+        let locale = resolve_locale(&load_language_from_config());
         let tray = Self {
             daemon,
             summary,
+            locale,
             runtime: tokio::runtime::Handle::current(),
         };
         match tray.assume_sni_available(true).spawn().await {
@@ -52,6 +139,14 @@ impl HyperClixTray {
 
     pub(crate) fn update_summary(&mut self, summary: SessionSummary) {
         self.summary = summary;
+    }
+
+    pub(crate) fn set_language(&mut self, pref: &str) {
+        self.locale = resolve_locale(pref);
+    }
+
+    fn t<'a>(&self, key: &'a str) -> &'a str {
+        lookup_tray(&self.locale, key)
     }
 
     fn spawn_ui(&self, action: &'static str) {
@@ -87,18 +182,18 @@ impl Tray for HyperClixTray {
         let description = if self.summary.connected {
             let link = match self.summary.link_kind.as_deref() {
                 Some("Direct") => "Wi-Fi Direct",
-                Some("Lan") => tr("局域网", "LAN"),
-                Some("Ble") => tr("蓝牙", "Bluetooth"),
-                _ => tr("已连接", "Connected"),
+                Some("Lan") => self.t("tray.lan"),
+                Some("Ble") => self.t("tray.bluetooth"),
+                _ => self.t("tray.connected"),
             };
             let peer = if self.summary.peer_name.is_empty() {
-                tr("手机", "Phone")
+                self.t("tray.phone")
             } else {
                 &self.summary.peer_name
             };
-            format!("{} · {peer} ({link})", tr("已连接", "Connected"))
+            format!("{} · {peer} ({link})", self.t("tray.connected"))
         } else {
-            tr("未连接手机", "Not connected").into()
+            self.t("tray.notConnected").into()
         };
         ToolTip {
             title: "HyperClix".into(),
@@ -116,18 +211,18 @@ impl Tray for HyperClixTray {
         let status_label = if connected {
             let link = match self.summary.link_kind.as_deref() {
                 Some("Direct") => "Wi-Fi Direct",
-                Some("Lan") => tr("局域网", "LAN"),
-                Some("Ble") => tr("蓝牙", "Bluetooth"),
-                _ => tr("已连接", "Connected"),
+                Some("Lan") => self.t("tray.lan"),
+                Some("Ble") => self.t("tray.bluetooth"),
+                _ => self.t("tray.connected"),
             };
             let peer = if self.summary.peer_name.is_empty() {
-                tr("手机", "Phone")
+                self.t("tray.phone")
             } else {
                 &self.summary.peer_name
             };
             format!("● {peer} · {link}")
         } else {
-            format!("○ {}", tr("未连接手机", "Not connected"))
+            format!("○ {}", self.t("tray.notConnected"))
         };
 
         let clip_checked = self.summary.clipboard_enabled;
@@ -141,18 +236,18 @@ impl Tray for HyperClixTray {
             }),
             MenuItem::Separator,
             MenuItem::Standard(StandardItem {
-                label: tr("打开主界面", "Open HyperClix").into(),
+                label: self.t("tray.openApp").into(),
                 activate: Box::new(|this: &mut Self| this.spawn_ui("show")),
                 ..Default::default()
             }),
             MenuItem::Standard(StandardItem {
-                label: tr("手机桌面投屏", "Mirror Phone Screen").into(),
+                label: self.t("tray.mirrorScreen").into(),
                 enabled: connected,
                 activate: Box::new(|this: &mut Self| this.spawn_ui("open_desktop")),
                 ..Default::default()
             }),
             MenuItem::Checkmark(CheckmarkItem {
-                label: tr("双向剪贴板同步", "Clipboard Sync").into(),
+                label: self.t("tray.clipboardSync").into(),
                 enabled: connected,
                 checked: clip_checked,
                 activate: Box::new(|this: &mut Self| {
@@ -161,10 +256,7 @@ impl Tray for HyperClixTray {
                     this.runtime.spawn(async move {
                         if let Err(err) = daemon.apply_clipboard_enabled(target).await {
                             daemon
-                                .emit_error(&format!(
-                                    "{}: {err:#}",
-                                    tr("剪贴板切换失败", "Failed to toggle clipboard")
-                                ))
+                                .emit_error(&format!("failed to toggle clipboard: {err:#}"))
                                 .await;
                         }
                     });
@@ -172,7 +264,7 @@ impl Tray for HyperClixTray {
                 ..Default::default()
             }),
             MenuItem::Checkmark(CheckmarkItem {
-                label: tr("应用接力", "App Relay").into(),
+                label: self.t("tray.appRelay").into(),
                 enabled: connected,
                 checked: relay_checked,
                 activate: Box::new(|this: &mut Self| {
@@ -181,10 +273,7 @@ impl Tray for HyperClixTray {
                     this.runtime.spawn(async move {
                         if let Err(err) = daemon.apply_relay_enabled(target).await {
                             daemon
-                                .emit_error(&format!(
-                                    "{}: {err:#}",
-                                    tr("应用接力切换失败", "Failed to toggle app relay")
-                                ))
+                                .emit_error(&format!("failed to toggle app relay: {err:#}"))
                                 .await;
                         }
                     });
@@ -192,7 +281,7 @@ impl Tray for HyperClixTray {
                 ..Default::default()
             }),
             MenuItem::Standard(StandardItem {
-                label: tr("打开接收目录", "Open Received Folder").into(),
+                label: self.t("tray.openReceived").into(),
                 activate: Box::new(|this: &mut Self| {
                     let daemon = this.daemon.clone();
                     this.runtime.spawn(async move {
@@ -205,7 +294,7 @@ impl Tray for HyperClixTray {
             }),
             MenuItem::Separator,
             MenuItem::Standard(StandardItem {
-                label: tr("断开手机连接", "Disconnect Phone").into(),
+                label: self.t("tray.disconnect").into(),
                 enabled: connected,
                 activate: Box::new(|this: &mut Self| {
                     let daemon = this.daemon.clone();
@@ -217,7 +306,7 @@ impl Tray for HyperClixTray {
                 ..Default::default()
             }),
             MenuItem::Standard(StandardItem {
-                label: tr("退出守护进程", "Quit Daemon").into(),
+                label: self.t("tray.quitDaemon").into(),
                 activate: Box::new(|this: &mut Self| {
                     let daemon = this.daemon.clone();
                     this.runtime.spawn(async move {
@@ -404,5 +493,37 @@ fn render_tray_icon(connected: bool) -> Icon {
         width: SIZE,
         height: SIZE,
         data,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_tray_locales_resolve_and_lookup_all_keys() {
+        assert_eq!(resolve_locale("en-US"), "en-US");
+        assert_eq!(resolve_locale("zh-CN"), "zh-CN");
+        assert_eq!(resolve_locale("zh_TW"), "zh-CN");
+        assert_eq!(resolve_locale("xx-YY"), "en-US");
+
+        for key in [
+            "tray.lan",
+            "tray.bluetooth",
+            "tray.connected",
+            "tray.phone",
+            "tray.notConnected",
+            "tray.openApp",
+            "tray.mirrorScreen",
+            "tray.clipboardSync",
+            "tray.appRelay",
+            "tray.openReceived",
+            "tray.disconnect",
+            "tray.quitDaemon",
+        ] {
+            assert_ne!(lookup_tray("en-US", key), key);
+            assert_ne!(lookup_tray("zh-CN", key), key);
+        }
+        assert_eq!(lookup_tray("en-US", "tray.openApp"), "Open HyperClix");
     }
 }
