@@ -1,0 +1,204 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.1.0); defaults to v<workspace version>'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release-linux-x86_64:
+    name: Build & Publish Linux x86_64 Release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Resolve and validate release version
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          CARGO_VER="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
+          TAURI_VER="$(python3 -c 'import json; print(json.load(open("crates/hyperclix-ui/tauri.conf.json"))["version"])')"
+          if [[ "$CARGO_VER" != "$TAURI_VER" ]]; then
+            echo "Version mismatch: Cargo.toml=$CARGO_VER vs tauri.conf.json=$TAURI_VER" >&2
+            exit 1
+          fi
+
+          if [[ "${GITHUB_REF_TYPE:-}" == "tag" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          elif [[ -n "${INPUT_TAG:-}" ]]; then
+            TAG="${INPUT_TAG}"
+          else
+            TAG="v${CARGO_VER}"
+          fi
+
+          TAG_VER="${TAG#v}"
+          if [[ "$TAG_VER" != "$CARGO_VER" ]]; then
+            echo "Tag $TAG does not match workspace version $CARGO_VER" >&2
+            exit 1
+          fi
+
+          PRERELEASE="false"
+          if [[ "$TAG" == *-* ]]; then
+            PRERELEASE="true"
+          fi
+
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${CARGO_VER}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${PRERELEASE}" >> "$GITHUB_OUTPUT"
+          echo "Release target: tag=${TAG} version=${CARGO_VER} prerelease=${PRERELEASE}"
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config protobuf-compiler libclang-dev dpkg-dev \
+            libssl-dev libasound2-dev \
+            libavcodec-dev libavformat-dev libavutil-dev \
+            libswscale-dev libswresample-dev libavdevice-dev \
+            libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: ui/pnpm-lock.yaml
+
+      - name: Build frontend assets
+        run: pnpm --dir ui install --frozen-lockfile && pnpm --dir ui build
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release binaries
+        run: cargo build --workspace --release --bins
+
+      - name: Package .deb and .tar.gz artifacts
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          rm -rf dist stage
+          mkdir -p dist
+
+          # 1. Stage installed filesystem layout via packaging/install.sh
+          DEB_ROOT="$(pwd)/stage/deb"
+          mkdir -p "$DEB_ROOT/DEBIAN"
+          DESTDIR="$DEB_ROOT" BIN_DIR="$(pwd)/target/release" bash packaging/install.sh
+
+          # Compute exact shared library runtime dependencies for this distro release
+          mkdir -p stage/shlibs/debian
+          cat > stage/shlibs/debian/control <<'EOF'
+          Source: hyperclix
+
+          Package: hyperclix
+          Architecture: amd64
+          EOF
+          SHLIBS_DEPS="$(cd stage/shlibs && dpkg-shlibdeps -O \
+            "$DEB_ROOT/usr/bin/hyperclix-ui" \
+            "$DEB_ROOT/usr/bin/hyperclixd" \
+            "$DEB_ROOT/usr/libexec/hyperclix-p2pd" | sed -n 's/^shlibs:Depends=//p')"
+          INSTALLED_KB="$(du -sk "$DEB_ROOT/usr" | awk '{print $1}')"
+
+          cat > "$DEB_ROOT/DEBIAN/control" <<EOF
+          Package: hyperclix
+          Version: ${VERSION}
+          Section: net
+          Priority: optional
+          Architecture: amd64
+          Installed-Size: ${INSTALLED_KB}
+          Depends: ${SHLIBS_DEPS}
+          Recommends: bluez, iw, wpasupplicant, xdg-desktop-portal
+          Maintainer: ZeroFormStudio <https://github.com/ZeroFormStudio/HyperClix>
+          Homepage: https://github.com/ZeroFormStudio/HyperClix
+          Description: Open-source Linux cross-device interconnect client
+           HyperClix provides LAN/BLE/Wi-Fi Direct connectivity, screen mirroring,
+           standalone app windows, MiShare file transfer, clipboard sync, app relay,
+           and virtual webcam streaming for Linux desktops.
+          EOF
+
+          cat > "$DEB_ROOT/DEBIAN/postinst" <<'EOF'
+          #!/bin/sh
+          set -e
+          if [ "$1" = "configure" ]; then
+              systemd-sysusers /usr/lib/sysusers.d/hyperclix-p2p.conf 2>/dev/null || true
+              rm -f /etc/NetworkManager/conf.d/90-hyperclix-unmanaged.conf
+              update-desktop-database /usr/share/applications 2>/dev/null || true
+              gtk-update-icon-cache -f -t /usr/share/icons/hicolor 2>/dev/null || true
+              if [ -d /run/systemd/system ]; then
+                  systemctl daemon-reload 2>/dev/null || true
+                  systemctl reload dbus.service 2>/dev/null || true
+                  systemctl try-restart hyperclix-p2pd.service 2>/dev/null || true
+                  if systemctl is-active --quiet NetworkManager.service 2>/dev/null; then
+                      nmcli general reload conf 2>/dev/null || systemctl reload NetworkManager.service 2>/dev/null || true
+                  fi
+              fi
+          fi
+          EOF
+          chmod 0755 "$DEB_ROOT/DEBIAN/postinst"
+
+          cat > "$DEB_ROOT/DEBIAN/postrm" <<'EOF'
+          #!/bin/sh
+          set -e
+          update-desktop-database /usr/share/applications 2>/dev/null || true
+          gtk-update-icon-cache -f -t /usr/share/icons/hicolor 2>/dev/null || true
+          if [ -d /run/systemd/system ]; then
+              systemctl daemon-reload 2>/dev/null || true
+              systemctl reload dbus.service 2>/dev/null || true
+          fi
+          EOF
+          chmod 0755 "$DEB_ROOT/DEBIAN/postrm"
+
+          dpkg-deb --root-owner-group --build "$DEB_ROOT" "dist/hyperclix_${VERSION}_amd64.deb"
+
+          # 2. Generic Linux x86_64 tarball (compatible with sudo ./packaging/install.sh)
+          TAR_NAME="hyperclix-${VERSION}-linux-x86_64"
+          TAR_ROOT="$(pwd)/stage/${TAR_NAME}"
+          mkdir -p "$TAR_ROOT/target/release" "$TAR_ROOT/crates/hyperclix-ui/icons"
+          install -m755 target/release/hyperclix-p2pd "$TAR_ROOT/target/release/"
+          install -m755 target/release/hyperclixd     "$TAR_ROOT/target/release/"
+          install -m755 target/release/hyperclix-ui   "$TAR_ROOT/target/release/"
+          cp -a packaging "$TAR_ROOT/packaging"
+          cp -a crates/hyperclix-ui/icons/. "$TAR_ROOT/crates/hyperclix-ui/icons/"
+          cp LICENSE README.md README.zh-CN.md "$TAR_ROOT/"
+          tar -C stage -czf "dist/${TAR_NAME}.tar.gz" "${TAR_NAME}"
+
+          # 3. Checksums
+          (cd dist && sha256sum "hyperclix_${VERSION}_amd64.deb" "${TAR_NAME}.tar.gz" > SHA256SUMS.txt)
+          ls -lh dist/
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            ARGS=(--title "HyperClix ${TAG}" --generate-notes)
+            if [[ "$PRERELEASE" == "true" ]]; then
+              ARGS+=(--prerelease)
+            fi
+            gh release create "$TAG" dist/* "${ARGS[@]}"
+          fi
