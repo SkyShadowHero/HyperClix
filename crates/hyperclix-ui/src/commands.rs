@@ -964,8 +964,10 @@ pub(crate) async fn resize_app_screen(
     width: u32,
     height: u32,
 ) -> Result<(), String> {
-    let w = (width.clamp(320, 2668) / 2) * 2;
-    let h = (height.clamp(320, 2668) / 2) * 2;
+    const MIN_APP_SIDE: u32 = 320;
+    const MAX_APP_SIDE: u32 = 4096;
+    let w = (width.clamp(MIN_APP_SIDE, MAX_APP_SIDE) / 2) * 2;
+    let h = (height.clamp(MIN_APP_SIDE, MAX_APP_SIDE) / 2) * 2;
     state
         .require_daemon()
         .await?

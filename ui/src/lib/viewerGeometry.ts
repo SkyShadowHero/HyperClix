@@ -113,6 +113,33 @@ export function isAspectSynced(
   );
 }
 
+/**
+ * Compute phone-native virtual display pixels for a standalone App window resize.
+ * Anchors the longer edge to the connected phone's reported physical resolution (`nativePhone`)
+ * instead of desktop CSS/DPR pixels so Android's effective DPI stays constant while
+ * changing aspect ratio.
+ */
+export function computeAppResizeDims(
+  viewport: Dimensions,
+  nativePhone: Dimensions,
+): Dimensions | null {
+  if (
+    viewport.width <= 0 ||
+    viewport.height <= 0 ||
+    nativePhone.width <= 0 ||
+    nativePhone.height <= 0
+  ) {
+    return null;
+  }
+  const baseLong = Math.max(nativePhone.width, nativePhone.height);
+  const even = (v: number) => Math.floor(Math.max(320, Math.min(baseLong, Math.round(v))) / 2) * 2;
+  const ratio = viewport.width / viewport.height;
+  if (ratio <= 1) {
+    return { width: even(baseLong * ratio), height: even(baseLong) };
+  }
+  return { width: even(baseLong), height: even(baseLong / ratio) };
+}
+
 export function detectResizeAnchor(
   prevViewport: Dimensions,
   curViewport: Dimensions,

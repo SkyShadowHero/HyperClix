@@ -16,6 +16,7 @@ import {
   MOUSE_WHEEL_RIGHT,
   RESIZE_HANDLES,
   buildModifierFlags,
+  computeAppResizeDims,
   computeCanvasDisplaySize,
   detectResizeAnchor,
   didOrientationFlip,
@@ -90,6 +91,7 @@ export function ViewerWindow({ streamId }: ViewerWindowProps) {
     height: Math.max(140, window.innerHeight - 34),
   });
   const lastAppResizeRef = useRef<Dimensions>({ width: 0, height: 0 });
+  const nativePhoneDimsRef = useRef<Dimensions>({ width: 0, height: 0 });
 
   const isScreen = bootstrap?.meta.kind === 'screen';
   const isAppWindow = Boolean(bootstrap?.is_app_window);
@@ -155,6 +157,9 @@ export function ViewerWindow({ streamId }: ViewerWindowProps) {
           const w = boot.meta.width || boot.meta.real_width;
           const h = boot.meta.height || boot.meta.real_height;
           if (w > 0 && h > 0) setPhoneDims({ width: w, height: h });
+          const rw = boot.meta.real_width || w;
+          const rh = boot.meta.real_height || h;
+          if (rw > 0 && rh > 0) nativePhoneDimsRef.current = { width: rw, height: rh };
           void api.setScreenAudioActive(streamId, true).catch(() => {});
         } else {
           setPhoneDims({ width: boot.meta.width, height: boot.meta.height });
@@ -240,6 +245,9 @@ export function ViewerWindow({ streamId }: ViewerWindowProps) {
         if (event.payload.stream_id !== streamId) return;
         try {
           const cfg = JSON.parse(event.payload.config_json) as ScreenConfigDto;
+          if (cfg.real_width > 0 && cfg.real_height > 0) {
+            nativePhoneDimsRef.current = { width: cfg.real_width, height: cfg.real_height };
+          }
           const w = cfg.width || cfg.real_width;
           const h = cfg.height || cfg.real_height;
           if (w > 0 && h > 0) {
@@ -277,19 +285,41 @@ export function ViewerWindow({ streamId }: ViewerWindowProps) {
         ]);
         setIsFullscreen(fs);
         if (isAppWindow) {
-          if (fs || isAspectSynced(viewportSize, phoneDims)) return;
-          const dpr = Math.min(window.devicePixelRatio || 1, 2);
-          const w = Math.floor(Math.max(320, Math.min(2668, Math.round(viewportSize.width * dpr))) / 2) * 2;
-          const h = Math.floor(Math.max(320, Math.min(2668, Math.round(viewportSize.height * dpr))) / 2) * 2;
-          const prev = lastAppResizeRef.current;
-          if (
-            (Math.abs(w - phoneDims.width) < 16 && Math.abs(h - phoneDims.height) < 16) ||
-            (prev.width > 0 && Math.abs(w - prev.width) < 16 && Math.abs(h - prev.height) < 16)
-          ) {
+          if (fs) return;
+          const vpRatio = viewportSize.width / viewportSize.height;
+          const phoneRatio = phoneDims.width / phoneDims.height;
+          // Proportional corner scaling (< 4% aspect drift): scale desktop window only without
+          // touching Android's virtual display so DPI and layout remain completely untouched.
+          if (Math.abs(vpRatio - phoneRatio) / phoneRatio < 0.04) {
+            if (!max && !isAspectSynced(viewportSize, phoneDims)) {
+              const anchor = detectResizeAnchor(lastSettledViewportRef.current, viewportSize);
+              lastSettledViewportRef.current = viewportSize;
+              await api
+                .fitViewerAspect(streamId, phoneDims.width, phoneDims.height, anchor)
+                .catch(() => {});
+            } else {
+              lastSettledViewportRef.current = viewportSize;
+            }
             return;
           }
-          lastAppResizeRef.current = { width: w, height: h };
-          await api.resizeAppScreen(streamId, bootstrap.package, w, h).catch(() => {});
+          const nativeDims =
+            nativePhoneDimsRef.current.width > 0 ? nativePhoneDimsRef.current : phoneDims;
+          const next = computeAppResizeDims(viewportSize, nativeDims);
+          if (!next) return;
+          const prev = lastAppResizeRef.current;
+          if (
+            (Math.abs(next.width - phoneDims.width) < 16 &&
+              Math.abs(next.height - phoneDims.height) < 16) ||
+            (prev.width > 0 &&
+              Math.abs(next.width - prev.width) < 16 &&
+              Math.abs(next.height - prev.height) < 16)
+          ) {
+            lastSettledViewportRef.current = viewportSize;
+            return;
+          }
+          lastSettledViewportRef.current = viewportSize;
+          lastAppResizeRef.current = next;
+          await api.resizeAppScreen(streamId, bootstrap.package, next.width, next.height).catch(() => {});
           return;
         }
         if (fs || max || isAspectSynced(viewportSize, phoneDims)) {
