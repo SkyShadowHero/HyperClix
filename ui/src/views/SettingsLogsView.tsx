@@ -20,6 +20,7 @@ import {
   type PhoneAppUiDto,
   type UpdateCheckResult,
 } from '../lib/api';
+import { Select } from '../components/Select';
 import { WindowControls } from '../components/WindowControls';
 import { useI18n } from '../lib/i18n';
 
@@ -212,19 +213,16 @@ export function SettingsView({
           </div>
           <div className="p-3.5 flex items-center justify-between gap-4">
             <span className="font-medium">{t('settings.language')}</span>
-            <select
+            <Select
+              menuAlign="right"
+              className="w-44"
               value={config.language || 'auto'}
-              onChange={(e) => onSaveConfig({ ...config, language: e.target.value })}
-              className="ln-sub w-44 px-2.5 py-1.5 text-xs outline-none"
-              style={{ color: 'var(--hc-text)' }}
-            >
-              <option value="auto">{t('settings.languageAuto')}</option>
-              {availableLocales.map((loc) => (
-                <option key={loc.code} value={loc.code}>
-                  {loc.name}
-                </option>
-              ))}
-            </select>
+              onChange={(val) => onSaveConfig({ ...config, language: val })}
+              options={[
+                { value: 'auto', label: t('settings.languageAuto') },
+                ...availableLocales.map((loc) => ({ value: loc.code, label: loc.name })),
+              ]}
+            />
           </div>
         </div>
 
@@ -274,37 +272,30 @@ export function SettingsView({
             <div className="text-[11px] mb-1.5" style={{ color: 'var(--hc-text-subtle)' }}>
               {t('settings.lanNic')}
             </div>
-            <select
+            <Select
+              mono
+              className="w-full"
               value={selectedLanIp}
-              onChange={(e) => onSelectLanIp(e.target.value)}
-              className="ln-sub w-full px-2.5 py-1.5 text-xs font-mono outline-none"
-              style={{ color: 'var(--hc-text)' }}
-            >
-              {interfaces.length === 0 && <option value="">{t('settings.noLanNic')}</option>}
-              {interfaces.map((iface) => (
-                <option key={`${iface.name}-${iface.address}`} value={iface.address}>
-                  {iface.name} · {iface.address}
-                </option>
-              ))}
-            </select>
+              onChange={onSelectLanIp}
+              placeholder={t('settings.noLanNic')}
+              options={interfaces.map((iface) => ({
+                value: iface.address,
+                label: `${iface.name} · ${iface.address}`,
+              }))}
+            />
           </div>
           <div>
             <div className="text-[11px] mb-1.5" style={{ color: 'var(--hc-text-subtle)' }}>
               {t('settings.wifiNic')}
             </div>
-            <select
+            <Select
+              mono
+              className="w-full"
               value={selectedWifi}
-              onChange={(e) => onSelectWifi(e.target.value)}
-              className="ln-sub w-full px-2.5 py-1.5 text-xs font-mono outline-none"
-              style={{ color: 'var(--hc-text)' }}
-            >
-              {wifiInterfaces.length === 0 && <option value="">{t('dashboard.noWifiIface')}</option>}
-              {wifiInterfaces.map((iface) => (
-                <option key={iface} value={iface}>
-                  {iface}
-                </option>
-              ))}
-            </select>
+              onChange={onSelectWifi}
+              placeholder={t('dashboard.noWifiIface')}
+              options={wifiInterfaces.map((iface) => ({ value: iface, label: iface }))}
+            />
           </div>
         </div>
 

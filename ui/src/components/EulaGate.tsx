@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { ShieldAlert } from 'lucide-react';
+import { Select } from './Select';
 import { WindowControls } from './WindowControls';
 import { useI18n } from '../lib/i18n';
 
@@ -27,19 +28,16 @@ export function EulaGate({ onAccept }: EulaGateProps) {
           <span>{t('eula.title')}</span>
         </div>
         <div className="flex items-center gap-2">
-          <select
+          <Select
+            size="sm"
+            menuAlign="right"
             value={languagePref}
-            onChange={(e) => setLanguagePref(e.target.value)}
-            className="ln-sub px-2 py-1 text-[11px] outline-none"
-            style={{ color: 'var(--hc-text)' }}
-          >
-            <option value="auto">{t('settings.languageAuto')}</option>
-            {availableLocales.map((loc) => (
-              <option key={loc.code} value={loc.code}>
-                {loc.name}
-              </option>
-            ))}
-          </select>
+            onChange={setLanguagePref}
+            options={[
+              { value: 'auto', label: t('settings.languageAuto') },
+              ...availableLocales.map((loc) => ({ value: loc.code, label: loc.name })),
+            ]}
+          />
           <WindowControls />
         </div>
       </div>

@@ -9,6 +9,7 @@ import {
   type InterfaceDto,
   type QrLoginUiInfo,
 } from '../lib/api';
+import { Select } from '../components/Select';
 import { WindowControls } from '../components/WindowControls';
 import { useI18n } from '../lib/i18n';
 
@@ -310,19 +311,17 @@ export function OnboardingWizard({
                   >
                     {t('settings.lanNic')}
                   </label>
-                  <select
+                  <Select
+                    mono
+                    className="w-full"
                     value={lanIp}
-                    onChange={(e) => setLanIp(e.target.value)}
-                    className="ln-sub w-full px-2.5 py-1.5 text-xs font-mono outline-none"
-                    style={{ color: 'var(--hc-text)' }}
-                  >
-                    {interfaces.length === 0 && <option value="">{t('wizard.noLanDetected')}</option>}
-                    {interfaces.map((iface) => (
-                      <option key={`${iface.name}-${iface.address}`} value={iface.address}>
-                        {iface.name} · {iface.address}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={setLanIp}
+                    placeholder={t('wizard.noLanDetected')}
+                    options={interfaces.map((iface) => ({
+                      value: iface.address,
+                      label: `${iface.name} · ${iface.address}`,
+                    }))}
+                  />
                 </div>
 
                 <div className="ln-card p-3.5">
@@ -332,21 +331,14 @@ export function OnboardingWizard({
                   >
                     {t('settings.wifiNic')}
                   </label>
-                  <select
+                  <Select
+                    mono
+                    className="w-full"
                     value={wifiIface}
-                    onChange={(e) => setWifiIface(e.target.value)}
-                    className="ln-sub w-full px-2.5 py-1.5 text-xs font-mono outline-none"
-                    style={{ color: 'var(--hc-text)' }}
-                  >
-                    {wifiInterfaces.length === 0 && (
-                      <option value="">{t('wizard.noWifiDetected')}</option>
-                    )}
-                    {wifiInterfaces.map((iface) => (
-                      <option key={iface} value={iface}>
-                        {iface}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={setWifiIface}
+                    placeholder={t('wizard.noWifiDetected')}
+                    options={wifiInterfaces.map((iface) => ({ value: iface, label: iface }))}
+                  />
                 </div>
               </div>
 
@@ -385,19 +377,16 @@ export function OnboardingWizard({
 
                 <div className="ln-card p-3.5 flex items-center justify-between gap-2">
                   <span className="font-medium shrink-0">{t('settings.language')}</span>
-                  <select
+                  <Select
+                    size="sm"
+                    menuAlign="right"
                     value={config.language || 'auto'}
-                    onChange={(e) => void onConfigChange({ ...config, language: e.target.value })}
-                    className="ln-sub px-2 py-1 text-[11px] outline-none"
-                    style={{ color: 'var(--hc-text)' }}
-                  >
-                    <option value="auto">{t('settings.languageAuto')}</option>
-                    {availableLocales.map((loc) => (
-                      <option key={loc.code} value={loc.code}>
-                        {loc.name}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(val) => void onConfigChange({ ...config, language: val })}
+                    options={[
+                      { value: 'auto', label: t('settings.languageAuto') },
+                      ...availableLocales.map((loc) => ({ value: loc.code, label: loc.name })),
+                    ]}
+                  />
                 </div>
               </div>
             </div>

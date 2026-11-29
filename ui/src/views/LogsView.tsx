@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, Copy, FolderOpen, Search, Trash2 } from 'lucide-react';
 import { api, type LogEntryDto } from '../lib/api';
+import { Select } from '../components/Select';
 import { WindowControls } from '../components/WindowControls';
 import { useI18n } from '../lib/i18n';
 
@@ -128,21 +129,21 @@ export function LogsView({ logs, logLevel, onChangeLogLevel, onClear }: LogsView
           </span>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
-          <label className="flex items-center gap-1.5 text-[11px]" style={{ color: 'var(--hc-text-muted)' }}>
+          <div className="flex items-center gap-1.5 text-[11px]" style={{ color: 'var(--hc-text-muted)' }}>
             <span>{t('logs.captureLevel')}</span>
-            <select
+            <Select
+              size="sm"
+              mono
+              menuAlign="right"
+              className="w-[82px]"
               value={logLevel}
-              onChange={(e) => onChangeLogLevel(e.target.value)}
-              className="ln-sub px-2 py-1 text-[11px] font-mono uppercase outline-none"
-              style={{ color: 'var(--hc-text)' }}
-            >
-              {CAPTURE_LEVELS.map((lvl) => (
-                <option key={lvl} value={lvl}>
-                  {lvl.toUpperCase()}
-                </option>
-              ))}
-            </select>
-          </label>
+              onChange={onChangeLogLevel}
+              options={CAPTURE_LEVELS.map((lvl) => ({
+                value: lvl,
+                label: lvl.toUpperCase(),
+              }))}
+            />
+          </div>
           <button
             type="button"
             onClick={handleCopy}

@@ -24,6 +24,7 @@ import {
   type SessionSummary,
 } from '../lib/api';
 import { mergeDiscoveredDevices, type DiscoveredDevice } from '../lib/deviceDiscovery';
+import { Select } from '../components/Select';
 import { WindowControls } from '../components/WindowControls';
 import { useI18n } from '../lib/i18n';
 
@@ -263,42 +264,31 @@ export function DashboardView({
                 <div className="text-[11px] mb-1" style={{ color: 'var(--hc-text-subtle)' }}>
                   {t('dashboard.wifiP2pIface')}
                 </div>
-                <select
+                <Select
+                  mono
+                  className="w-full"
                   value={selectedWifi}
-                  onChange={(e) => onSelectWifi(e.target.value)}
-                  className="ln-sub w-full px-2.5 py-1.5 text-xs font-mono outline-none"
-                  style={{ color: 'var(--hc-text)' }}
-                >
-                  {wifiInterfaces.length === 0 && (
-                    <option value="">{t('dashboard.noWifiIface')}</option>
-                  )}
-                  {wifiInterfaces.map((iface) => (
-                    <option key={iface} value={iface}>
-                      {iface}
-                    </option>
-                  ))}
-                </select>
+                  onChange={onSelectWifi}
+                  placeholder={t('dashboard.noWifiIface')}
+                  options={wifiInterfaces.map((iface) => ({ value: iface, label: iface }))}
+                />
               </div>
 
               <div>
                 <div className="text-[11px] mb-1" style={{ color: 'var(--hc-text-subtle)' }}>
                   {t('dashboard.lanIface')}
                 </div>
-                <select
+                <Select
+                  mono
+                  className="w-full"
                   value={selectedLanIp}
-                  onChange={(e) => onSelectLanIp(e.target.value)}
-                  className="ln-sub w-full px-2.5 py-1.5 text-xs font-mono outline-none"
-                  style={{ color: 'var(--hc-text)' }}
-                >
-                  {interfaces.length === 0 && (
-                    <option value="">{t('dashboard.noIpv4Iface')}</option>
-                  )}
-                  {interfaces.map((i) => (
-                    <option key={`${i.name}-${i.address}`} value={i.address}>
-                      {i.name} · {i.address}
-                    </option>
-                  ))}
-                </select>
+                  onChange={onSelectLanIp}
+                  placeholder={t('dashboard.noIpv4Iface')}
+                  options={interfaces.map((i) => ({
+                    value: i.address,
+                    label: `${i.name} · ${i.address}`,
+                  }))}
+                />
               </div>
 
               {debugMode && (
