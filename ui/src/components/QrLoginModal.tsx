@@ -1,7 +1,13 @@
 import { useEffect, useState } from 'react';
 import { RefreshCw, X } from 'lucide-react';
-import { api, type QrLoginUiInfo } from '../lib/api';
+import {
+  api,
+  SERVICE_REGIONS,
+  type QrLoginUiInfo,
+  type ServiceRegion,
+} from '../lib/api';
 import { useI18n } from '../lib/i18n';
+import { Select } from './Select';
 
 interface QrLoginModalProps {
   open: boolean;
@@ -10,8 +16,9 @@ interface QrLoginModalProps {
 }
 
 export function QrLoginModal({ open, onClose, onError }: QrLoginModalProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [profile, setProfile] = useState<'pc' | 'other-pc'>('pc');
+  const [region, setRegion] = useState<ServiceRegion>('cn');
   const [canUsePc, setCanUsePc] = useState<boolean | null>(null);
   const [wifiNote, setWifiNote] = useState('');
   const [qr, setQr] = useState<QrLoginUiInfo | null>(null);
@@ -55,7 +62,7 @@ export function QrLoginModal({ open, onClose, onError }: QrLoginModalProps) {
     setLoading(true);
     setQr(null);
     void api
-      .beginQrLogin(effective)
+      .beginQrLogin(effective, region, locale)
       .then((info) => {
         if (stale) return;
         setQr(info);
@@ -71,7 +78,7 @@ export function QrLoginModal({ open, onClose, onError }: QrLoginModalProps) {
       stale = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, profile, refreshTick, canUsePc]);
+  }, [open, profile, region, locale, refreshTick, canUsePc]);
 
   useEffect(() => {
     if (!open) {
@@ -141,6 +148,22 @@ export function QrLoginModal({ open, onClose, onError }: QrLoginModalProps) {
           >
             OTHER_PC (21)
           </button>
+        </div>
+
+        <div className="flex items-center justify-center gap-2">
+          <span className="text-[11px]" style={{ color: 'var(--hc-text-muted)' }}>
+            {t('qr.region')}
+          </span>
+          <Select
+            size="sm"
+            value={region}
+            options={SERVICE_REGIONS.map((code) => ({
+              value: code,
+              label: t(`region.${code}`),
+            }))}
+            onChange={(val) => setRegion(val as ServiceRegion)}
+            className="w-[180px]"
+          />
         </div>
 
         {wifiNote && (

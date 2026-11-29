@@ -165,6 +165,7 @@ export function Sidebar({
                 {accounts.map((acc) => {
                   const isCurrent = activeAccount?.id === acc.id;
                   const tag = acc.device_type === 4 ? 'PC (4)' : `OTHER (${acc.device_type})`;
+                  const regionTag = acc.region ? ` · ${acc.region.toUpperCase()}` : '';
                   return (
                     <button
                       key={acc.id}
@@ -178,6 +179,7 @@ export function Sidebar({
                     >
                       <span className="truncate">
                         {acc.label || acc.user_id} · {tag}
+                        {regionTag}
                       </span>
                       {isCurrent && (
                         <Check

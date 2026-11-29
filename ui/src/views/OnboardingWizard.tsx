@@ -3,11 +3,13 @@ import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { ArrowRight, Check, FolderOpen, RefreshCw, X } from 'lucide-react';
 import {
   api,
+  SERVICE_REGIONS,
   type AccountSummary,
   type AppConfig,
   type FullEnvCheck,
   type InterfaceDto,
   type QrLoginUiInfo,
+  type ServiceRegion,
 } from '../lib/api';
 import { Select } from '../components/Select';
 import { WindowControls } from '../components/WindowControls';
@@ -36,7 +38,7 @@ export function OnboardingWizard({
   onComplete,
   onError,
 }: OnboardingWizardProps) {
-  const { t, availableLocales } = useI18n();
+  const { t, locale, availableLocales } = useI18n();
   const [step, setStep] = useState(1);
   const [deviceName, setDeviceName] = useState(config.device_name);
   const [receivedDir, setReceivedDir] = useState(config.received_dir);
@@ -52,6 +54,7 @@ export function OnboardingWizard({
       : wifiInterfaces[0] ?? '',
   );
   const [profile, setProfile] = useState<'pc' | 'other-pc'>('pc');
+  const [region, setRegion] = useState<ServiceRegion>('cn');
   const [qr, setQr] = useState<QrLoginUiInfo | null>(null);
   const [qrRemaining, setQrRemaining] = useState(0);
   const [qrLoading, setQrLoading] = useState(false);
@@ -100,7 +103,7 @@ export function OnboardingWizard({
     setQrLoading(true);
     setQr(null);
     void api
-      .beginQrLogin(effectiveProfile)
+      .beginQrLogin(effectiveProfile, region, locale)
       .then((info) => {
         if (stale) return;
         setQr(info);
@@ -116,7 +119,7 @@ export function OnboardingWizard({
       stale = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [step, profile, qrTick, Boolean(activeAccount), envSettled, Boolean(envCheck)]);
+  }, [step, profile, region, locale, qrTick, Boolean(activeAccount), envSettled, Boolean(envCheck)]);
 
   useEffect(() => {
     if (step !== 2) {
@@ -456,6 +459,22 @@ export function OnboardingWizard({
                     >
                       OTHER_PC (21)
                     </button>
+                  </div>
+
+                  <div className="flex items-center justify-center gap-2">
+                    <span className="text-[11px]" style={{ color: 'var(--hc-text-muted)' }}>
+                      {t('qr.region')}
+                    </span>
+                    <Select
+                      size="sm"
+                      value={region}
+                      options={SERVICE_REGIONS.map((code) => ({
+                        value: code,
+                        label: t(`region.${code}`),
+                      }))}
+                      onChange={(val) => setRegion(val as ServiceRegion)}
+                      className="w-[180px]"
+                    />
                   </div>
 
                   {envCheck && !envCheck.daemon.wifi_concurrent_p2p_ok && (

@@ -109,8 +109,14 @@ impl HyperClixDaemon {
         Ok(())
     }
 
-    async fn begin_qr_login(&self, profile: &str) -> fdo::Result<String> {
+    async fn begin_qr_login(
+        &self,
+        profile: &str,
+        region: &str,
+        locale: &str,
+    ) -> fdo::Result<String> {
         let profile = parse_profile(profile)?;
+        let region = crate::account::parse_region(region)?;
         let store = AccountStore::default_store();
         let staging = store.new_staging_dir().map_err(dbus_err)?;
         let (my_gen, prev_staging) = {
@@ -125,7 +131,7 @@ impl HyperClixDaemon {
         if let Some(dir) = prev_staging {
             let _ = tokio::fs::remove_dir_all(dir).await;
         }
-        let login = match QrLogin::begin(&staging, "miconnect").await {
+        let login = match QrLogin::begin_with_options(&staging, "miconnect", region, locale).await {
             Ok(login) => login,
             Err(err) => {
                 let _ = tokio::fs::remove_dir_all(&staging).await;

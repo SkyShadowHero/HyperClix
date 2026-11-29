@@ -88,11 +88,16 @@ impl DaemonClient {
         self.call_unit("RemoveAccount", &(id,)).await
     }
 
-    pub async fn begin_qr_login(&self, profile: &str) -> Result<QrLoginInfo> {
+    pub async fn begin_qr_login(
+        &self,
+        profile: &str,
+        region: &str,
+        locale: &str,
+    ) -> Result<QrLoginInfo> {
         let raw: String = self
             .proxy()
             .await?
-            .call("BeginQrLogin", &(profile,))
+            .call("BeginQrLogin", &(profile, region, locale))
             .await?;
         Ok(serde_json::from_str(&raw)?)
     }

@@ -67,7 +67,7 @@ pub(super) async fn account_post(
         escape(&signature)
     );
     let response = client
-        .post(format!("https://idm.api.io.mi.com/app{path}"))
+        .post(format!("{}/app{path}", c.region.idm_origin()))
         .header("User-Agent", "IDM")
         .header("Content-Type", "application/x-www-form-urlencoded")
         .header("X-XIAOMI-PROTOCAL-FLAG", "PROTOCAL-HTTPS")

@@ -50,11 +50,16 @@ export interface AppConfig {
   app_window_sizes: Record<string, [number, number]>;
 }
 
+export type ServiceRegion = 'cn' | 'sg' | 'de' | 'ru' | 'i2' | 'us';
+
+export const SERVICE_REGIONS: ReadonlyArray<ServiceRegion> = ['cn', 'sg', 'de', 'ru', 'i2', 'us'];
+
 export interface AccountSummary {
   id: string;
   user_id: string;
   device_type: number;
   profile: string;
+  region?: string;
   label: string;
   active: boolean;
   directory: string;
@@ -270,7 +275,8 @@ export const api = {
   loadAccount: (id: string) => invoke<AccountSummary>('load_account', { id }),
   registerAccount: (id: string) => invoke<AccountSummary>('register_account', { id }),
   removeAccount: (id: string) => invoke<void>('remove_account', { id }),
-  beginQrLogin: (profile: string) => invoke<QrLoginUiInfo>('begin_qr_login', { profile }),
+  beginQrLogin: (profile: string, region: ServiceRegion = 'cn', locale = 'en_US') =>
+    invoke<QrLoginUiInfo>('begin_qr_login', { profile, region, locale }),
   cancelQrLogin: () => invoke<void>('cancel_qr_login'),
 
   listInterfaces: () => invoke<InterfaceDto[]>('list_interfaces'),

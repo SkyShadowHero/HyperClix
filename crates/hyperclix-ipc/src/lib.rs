@@ -31,6 +31,8 @@ pub struct AccountSummary {
     pub device_type: u32,
     pub profile: String,
     #[serde(default)]
+    pub region: String,
+    #[serde(default)]
     pub label: String,
     #[serde(default)]
     pub active: bool,

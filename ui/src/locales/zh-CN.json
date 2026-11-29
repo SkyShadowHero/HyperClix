@@ -92,6 +92,13 @@
   "sidebar.openRelayHint": "点击打开手机当前接力内容",
 
   "qr.title": "扫码登录账号",
+  "qr.region": "账号地区",
+  "region.cn": "中国大陆 (CN)",
+  "region.sg": "新加坡 / 全球 (SG)",
+  "region.de": "欧洲 / 德国 (DE)",
+  "region.ru": "俄罗斯 (RU)",
+  "region.i2": "印度 (IN)",
+  "region.us": "美国 (US)",
   "qr.pcUnsupportedHint": "当前网卡不支持多路 managed 并发，已自动限定为 OTHER_PC (21)",
   "qr.pcSupportedHint": "支持局域网与并发 Wi-Fi Direct",
   "qr.alt": "扫码登录二维码",

@@ -92,6 +92,13 @@
   "sidebar.openRelayHint": "Open active phone relay item",
 
   "qr.title": "Sign In with QR Code",
+  "qr.region": "Account Region",
+  "region.cn": "Mainland China (CN)",
+  "region.sg": "Singapore / Global (SG)",
+  "region.de": "Europe / Germany (DE)",
+  "region.ru": "Russia (RU)",
+  "region.i2": "India (IN)",
+  "region.us": "United States (US)",
   "qr.pcUnsupportedHint": "Current Wi-Fi adapter does not support concurrent managed interfaces; restricted to OTHER_PC (21)",
   "qr.pcSupportedHint": "Supports LAN and concurrent Wi-Fi Direct",
   "qr.alt": "QR login code",

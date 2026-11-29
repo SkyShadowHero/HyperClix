@@ -88,6 +88,61 @@ impl DeviceProfile {
     }
 }
 
+/// Supported Xiaomi MiConnect/IDM cloud service regions (independent of UI language).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ServiceRegion {
+    /// Mainland China (`idm.api.io.mi.com`).
+    #[default]
+    Cn,
+    /// Singapore / Global (`sg-idm.api.io.mi.com`).
+    Sg,
+    /// Germany / Europe (`de-idm.api.io.mi.com`).
+    De,
+    /// Russia (`ru-idm.api.io.mi.com`).
+    Ru,
+    /// India (`i2-idm.api.io.mi.com`).
+    I2,
+    /// United States (`us-idm.api.io.mi.com`).
+    Us,
+}
+
+impl ServiceRegion {
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::Cn => "cn",
+            Self::Sg => "sg",
+            Self::De => "de",
+            Self::Ru => "ru",
+            Self::I2 => "i2",
+            Self::Us => "us",
+        }
+    }
+
+    pub fn parse_slug(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "" | "cn" => Some(Self::Cn),
+            "sg" | "global" => Some(Self::Sg),
+            "de" | "eu" => Some(Self::De),
+            "ru" => Some(Self::Ru),
+            "i2" | "in" => Some(Self::I2),
+            "us" => Some(Self::Us),
+            _ => None,
+        }
+    }
+
+    pub fn idm_origin(self) -> &'static str {
+        match self {
+            Self::Cn => "https://idm.api.io.mi.com",
+            Self::Sg => "https://sg-idm.api.io.mi.com",
+            Self::De => "https://de-idm.api.io.mi.com",
+            Self::Ru => "https://ru-idm.api.io.mi.com",
+            Self::I2 => "https://i2-idm.api.io.mi.com",
+            Self::Us => "https://us-idm.api.io.mi.com",
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Credentials {
     pub sid: String,
@@ -95,6 +150,8 @@ pub struct Credentials {
     pub c_user_id: String,
     pub security: String,
     pub service_token: String,
+    #[serde(default)]
+    pub region: ServiceRegion,
 }
 
 impl Credentials {
@@ -119,6 +176,7 @@ pub struct Account {
     pub uid: String,
     pub device_id: String,
     pub device_type: u32,
+    pub region: ServiceRegion,
     pub pkey: PKey<Private>,
     pub cert2: X509,
     pub cert3: X509,
@@ -181,6 +239,7 @@ impl Account {
             uid: credentials.user_id,
             device_id,
             device_type,
+            region: credentials.region,
             pkey,
             cert2,
             cert3,
@@ -436,6 +495,8 @@ pub struct AccountRecord {
     pub user_id: String,
     pub profile: DeviceProfile,
     #[serde(default)]
+    pub region: ServiceRegion,
+    #[serde(default)]
     pub label: String,
 }
 
@@ -600,11 +661,13 @@ impl AccountStore {
             id: id.clone(),
             user_id: credentials.user_id.trim().to_owned(),
             profile,
+            region: credentials.region,
             label: String::new(),
         };
         if let Some(existing) = index.accounts.iter_mut().find(|r| r.id == id) {
             existing.user_id = record.user_id.clone();
             existing.profile = profile;
+            existing.region = credentials.region;
         } else {
             index.accounts.push(record.clone());
         }
@@ -703,7 +766,34 @@ mod tests {
             c_user_id: format!("c_{uid}"),
             security: "sec".into(),
             service_token: "tok".into(),
+            region: ServiceRegion::Cn,
         }
+    }
+
+    #[test]
+    fn service_region_mapping_and_legacy_deserialization() {
+        assert_eq!(ServiceRegion::default(), ServiceRegion::Cn);
+        assert_eq!(ServiceRegion::Cn.idm_origin(), "https://idm.api.io.mi.com");
+        assert_eq!(ServiceRegion::Sg.idm_origin(), "https://sg-idm.api.io.mi.com");
+        assert_eq!(ServiceRegion::De.idm_origin(), "https://de-idm.api.io.mi.com");
+        assert_eq!(ServiceRegion::Ru.idm_origin(), "https://ru-idm.api.io.mi.com");
+        assert_eq!(ServiceRegion::I2.idm_origin(), "https://i2-idm.api.io.mi.com");
+        assert_eq!(ServiceRegion::Us.idm_origin(), "https://us-idm.api.io.mi.com");
+        assert_eq!(ServiceRegion::parse_slug("in"), Some(ServiceRegion::I2));
+        assert_eq!(ServiceRegion::parse_slug("eu"), Some(ServiceRegion::De));
+        assert_eq!(ServiceRegion::parse_slug("invalid"), None);
+
+        // Legacy credentials.json without `region` must default cleanly to CN.
+        let legacy_creds: Credentials = serde_json::from_str(
+            r#"{"sid":"miconnect","user_id":"1","c_user_id":"c1","security":"s","service_token":"t"}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy_creds.region, ServiceRegion::Cn);
+
+        // Legacy AccountRecord without `region` must default cleanly to CN.
+        let legacy_rec: AccountRecord =
+            serde_json::from_str(r#"{"id":"1-pc","user_id":"1","profile":"pc"}"#).unwrap();
+        assert_eq!(legacy_rec.region, ServiceRegion::Cn);
     }
 
     #[test]

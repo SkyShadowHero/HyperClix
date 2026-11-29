@@ -1,6 +1,6 @@
 //! Explicit user-initiated QR login. Creating a QrLogin contacts Xiaomi.
 use super::{
-    account::Credentials,
+    account::{Credentials, ServiceRegion},
     http::{http_error, json_response, required},
 };
 use crate::{Result, common::save_private};
@@ -16,11 +16,20 @@ use std::{
     time::Duration,
 };
 
+fn normalize_qr_locale(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
+        return "en_US".to_owned();
+    }
+    trimmed.replace('-', "_")
+}
+
 pub struct QrLogin {
     pub image_path: PathBuf,
     pub expires_in: Duration,
     directory: PathBuf,
     sid: String,
+    region: ServiceRegion,
     polling_url: String,
     client: Client,
     cookies: Arc<Jar>,
@@ -28,6 +37,15 @@ pub struct QrLogin {
 }
 impl QrLogin {
     pub async fn begin(directory: impl AsRef<Path>, sid: &str) -> Result<Self> {
+        Self::begin_with_options(directory, sid, ServiceRegion::Cn, "en_US").await
+    }
+
+    pub async fn begin_with_options(
+        directory: impl AsRef<Path>,
+        sid: &str,
+        region: ServiceRegion,
+        locale: &str,
+    ) -> Result<Self> {
         ensure!(
             ["miconnect", "micloud", "deviceinfo"].contains(&sid),
             "unknown Xiaomi service SID"
@@ -52,7 +70,7 @@ impl QrLogin {
         }
         params.extend([
             ("_qrsize", "400".into()),
-            ("_locale", "zh_CN".into()),
+            ("_locale", normalize_qr_locale(locale)),
             ("_hasLogo", "false".into()),
         ]);
         let qr = json_response(
@@ -88,6 +106,7 @@ impl QrLogin {
             expires_in,
             directory,
             sid: sid.into(),
+            region,
             polling_url: required(&qr, "lp")?.into(),
             client,
             cookies,
@@ -126,6 +145,7 @@ impl QrLogin {
             c_user_id: authorized["cUserId"].as_str().unwrap_or_default().into(),
             security: required(&authorized, "ssecurity")?.into(),
             service_token: String::new(),
+            region: self.region,
         };
         let mut exchange = reqwest::Url::parse(required(&authorized, "location")?)?;
         if self.sid != "miconnect" {
@@ -155,6 +175,7 @@ impl QrLogin {
         for url in [
             exchange,
             final_url,
+            reqwest::Url::parse(&format!("{}/", self.region.idm_origin()))?,
             reqwest::Url::parse("https://idm.api.io.mi.com/")?,
         ] {
             if let Some(header) = self.cookies.cookies(&url) {

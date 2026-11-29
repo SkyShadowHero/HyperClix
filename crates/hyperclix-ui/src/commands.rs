@@ -455,11 +455,15 @@ pub(crate) async fn remove_account(state: State<'_, UiState>, id: String) -> Res
 pub(crate) async fn begin_qr_login(
     state: State<'_, UiState>,
     profile: String,
+    region: Option<String>,
+    locale: Option<String>,
 ) -> Result<QrLoginUiInfo, String> {
+    let region = region.as_deref().unwrap_or("cn");
+    let locale = locale.as_deref().unwrap_or("en_US");
     let info = state
         .require_daemon()
         .await?
-        .begin_qr_login(&profile)
+        .begin_qr_login(&profile, region, locale)
         .await
         .map_err(err_str)?;
     let bytes = tokio::fs::read(&info.image_path)

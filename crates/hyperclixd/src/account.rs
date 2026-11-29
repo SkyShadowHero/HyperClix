@@ -1,6 +1,6 @@
 //! Account & device-name helper utilities for `hyperclixd`.
 use hyperclix_core::{
-    Account, AccountRecord, AccountStore, DEFAULT_DEVICE_NAME, DeviceProfile,
+    Account, AccountRecord, AccountStore, DEFAULT_DEVICE_NAME, DeviceProfile, ServiceRegion,
     proximity::UpgradeClient,
 };
 use hyperclix_ipc::AccountSummary;
@@ -19,6 +19,14 @@ pub(crate) fn parse_profile(raw: &str) -> fdo::Result<DeviceProfile> {
     })
 }
 
+pub(crate) fn parse_region(raw: &str) -> fdo::Result<ServiceRegion> {
+    ServiceRegion::parse_slug(raw).ok_or_else(|| {
+        fdo::Error::InvalidArgs(format!(
+            "unknown region `{raw}` (expected one of `cn`, `sg`, `de`, `ru`, `i2`, `us`)"
+        ))
+    })
+}
+
 pub(crate) fn account_summary(account: &Account, active: bool) -> AccountSummary {
     let profile = account.profile();
     AccountSummary {
@@ -26,6 +34,7 @@ pub(crate) fn account_summary(account: &Account, active: bool) -> AccountSummary
         user_id: account.uid.clone(),
         device_type: account.device_type,
         profile: profile.slug().into(),
+        region: account.region.slug().into(),
         label: String::new(),
         active,
         directory: account.directory.display().to_string(),
@@ -42,6 +51,7 @@ pub(crate) fn record_summary(
         user_id: record.user_id.clone(),
         device_type: record.profile.device_type(),
         profile: record.profile.slug().into(),
+        region: record.region.slug().into(),
         label: record.label.clone(),
         active: active_id == Some(record.id.as_str()),
         directory: store
