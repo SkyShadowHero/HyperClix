@@ -134,12 +134,55 @@ pub(crate) async fn take_pending_ui_action(
     Ok(state.pending_ui_action.lock().await.take())
 }
 
+const MIN_APP_SIDE: u32 = 320;
+const MAX_APP_SIDE: u32 = 4096;
+
+fn normalize_app_size(width: u32, height: u32) -> (u32, u32) {
+    let w = (width.clamp(MIN_APP_SIDE, MAX_APP_SIDE) / 2) * 2;
+    let h = (height.clamp(MIN_APP_SIDE, MAX_APP_SIDE) / 2) * 2;
+    (w, h)
+}
+
 #[tauri::command]
-pub(crate) async fn reset_app_window_sizes(state: State<'_, UiState>) -> Result<AppConfig, String> {
+pub(crate) async fn reset_app_window_sizes(
+    app: AppHandle,
+    state: State<'_, UiState>,
+) -> Result<AppConfig, String> {
     let mut cfg = state.config.lock().await;
     cfg.app_window_sizes.clear();
     config::save_config(&cfg).map_err(err_str)?;
-    Ok(cfg.clone())
+    let updated = cfg.clone();
+    drop(cfg);
+    let _ = app.emit("config://updated", &updated);
+    Ok(updated)
+}
+
+#[tauri::command]
+pub(crate) async fn set_app_window_size(
+    app: AppHandle,
+    state: State<'_, UiState>,
+    package: String,
+    width: Option<u32>,
+    height: Option<u32>,
+) -> Result<AppConfig, String> {
+    let pkg = package.trim().to_owned();
+    if pkg.is_empty() {
+        return Err("package name is empty".into());
+    }
+    let mut cfg = state.config.lock().await;
+    match (width, height) {
+        (Some(w), Some(h)) => {
+            cfg.app_window_sizes.insert(pkg, normalize_app_size(w, h));
+        }
+        _ => {
+            cfg.app_window_sizes.remove(&pkg);
+        }
+    }
+    config::save_config(&cfg).map_err(err_str)?;
+    let updated = cfg.clone();
+    drop(cfg);
+    let _ = app.emit("config://updated", &updated);
+    Ok(updated)
 }
 
 #[tauri::command]
@@ -992,16 +1035,14 @@ pub(crate) async fn set_viewer_volume(
 /// Resize a standalone app virtual display without changing phone-native DPI.
 #[tauri::command]
 pub(crate) async fn resize_app_screen(
+    app: AppHandle,
     state: State<'_, UiState>,
     stream_id: String,
     package: String,
     width: u32,
     height: u32,
 ) -> Result<(), String> {
-    const MIN_APP_SIDE: u32 = 320;
-    const MAX_APP_SIDE: u32 = 4096;
-    let w = (width.clamp(MIN_APP_SIDE, MAX_APP_SIDE) / 2) * 2;
-    let h = (height.clamp(MIN_APP_SIDE, MAX_APP_SIDE) / 2) * 2;
+    let (w, h) = normalize_app_size(width, height);
     state
         .require_daemon()
         .await?
@@ -1009,10 +1050,18 @@ pub(crate) async fn resize_app_screen(
         .await
         .map_err(err_str)?;
     if !package.is_empty() {
-        let mut cfg = state.config.lock().await;
-        if cfg.app_window_sizes.get(&package) != Some(&(w, h)) {
-            cfg.app_window_sizes.insert(package, (w, h));
-            let _ = config::save_config(&cfg);
+        let updated = {
+            let mut cfg = state.config.lock().await;
+            if cfg.app_window_sizes.get(&package) != Some(&(w, h)) {
+                cfg.app_window_sizes.insert(package, (w, h));
+                let _ = config::save_config(&cfg);
+                Some(cfg.clone())
+            } else {
+                None
+            }
+        };
+        if let Some(cfg) = updated {
+            let _ = app.emit("config://updated", &cfg);
         }
     }
     Ok(())

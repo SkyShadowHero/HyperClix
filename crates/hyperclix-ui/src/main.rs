@@ -122,6 +122,7 @@ fn main() {
             commands::get_config,
             commands::save_config,
             commands::reset_app_window_sizes,
+            commands::set_app_window_size,
             commands::get_autostart_status,
             commands::set_autostart_enabled,
             commands::app_version_info,

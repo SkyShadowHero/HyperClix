@@ -398,6 +398,9 @@ function MainApp() {
           // ignore
         }
       }),
+      listen<AppConfig>('config://updated', (e) => {
+        setConfig(e.payload);
+      }),
       listen<string>('daemon://ui-action', (e) => {
         if (e.payload === 'open_desktop') {
           void handleOpenDesktop();
@@ -588,6 +591,19 @@ function MainApp() {
       const saved = await api.resetAppWindowSizes();
       setConfig(saved);
       notify('info', t('app.toast.appSizesReset'));
+    } catch (err) {
+      notify('error', String(err));
+    }
+  };
+
+  const handleSetAppWindowSize = async (
+    pkg: string,
+    width: number | null,
+    height: number | null,
+  ) => {
+    try {
+      const saved = await api.setAppWindowSize(pkg, width, height);
+      setConfig(saved);
     } catch (err) {
       notify('error', String(err));
     }
@@ -966,6 +982,7 @@ function MainApp() {
       {activeTab === 'settings' && (
         <SettingsView
           config={config}
+          apps={apps}
           receivedDir={receivedDir}
           interfaces={interfaces}
           wifiInterfaces={wifiInterfaces}
@@ -983,6 +1000,7 @@ function MainApp() {
             void handleSaveConfig({ ...config, preferred_wifi_iface: iface });
           }}
           onSaveConfig={(next) => void handleSaveConfig(next)}
+          onSetAppWindowSize={(pkg, w, h) => void handleSetAppWindowSize(pkg, w, h)}
           onResetAppWindowSizes={() => void handleResetAppWindowSizes()}
           onRerunWizard={() => setShowWizard(true)}
           onError={(m) => notify('error', m)}

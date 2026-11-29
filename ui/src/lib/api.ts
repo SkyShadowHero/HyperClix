@@ -250,6 +250,8 @@ export const api = {
   getConfig: () => invoke<AppConfig>('get_config'),
   saveConfig: (cfg: AppConfig) => invoke<AppConfig>('save_config', { cfg }),
   resetAppWindowSizes: () => invoke<AppConfig>('reset_app_window_sizes'),
+  setAppWindowSize: (pkg: string, width: number | null, height: number | null) =>
+    invoke<AppConfig>('set_app_window_size', { package: pkg, width, height }),
   getAutostartStatus: () => invoke<AutostartStatus>('get_autostart_status'),
   setAutostartEnabled: (enabled: boolean) =>
     invoke<AutostartStatus>('set_autostart_enabled', { enabled }),
