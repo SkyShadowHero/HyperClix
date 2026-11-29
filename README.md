@@ -6,6 +6,13 @@ An independent, open-source Linux cross-device interconnect client compatible wi
 
 > [!NOTE]
 > HyperClix is an independent open-source implementation with no official affiliation with Xiaomi Inc. and is under active development.
+> Currently tested on China ROM / CN Xiaomi accounts — Global & EEA ROM testers and feedback are very welcome!
+
+<p align="center">
+  <img src="docs/screenshots/screen-and-apps.jpg" alt="HyperClix screen mirroring alongside a standalone phone app window on Linux" width="100%" />
+  <br />
+  <em>Screen mirroring and a resizable standalone phone app window running natively on Linux</em>
+</p>
 
 ---
 
@@ -23,6 +30,45 @@ An independent, open-source Linux cross-device interconnect client compatible wi
 | **Phone Camera & Virtual Webcam** | Wireless preview of front/rear phone cameras with optional output to a `v4l2loopback` virtual webcam device |
 | **Background Daemon & System Tray** | `hyperclixd` (Session D-Bus + `OwnedFd` raw stream handoff + `StatusNotifierItem` tray) + `hyperclix-p2pd` (non-root capability sandbox + Polkit + `rtnetlink` + `dhcproto`); closing the main UI frees WebKit/GPU memory while keeping background connectivity alive |
 | **Modern Desktop Client** | Thin Tauri 2 + React 19 + Tailwind v4 UI with first-run setup wizard, community-extensible i18n (`ui/src/locales/*.json`), light/dark themes, expandable per-app window size editor, unified real-time `daemon` + `ui` Logs viewer with live capture-level switching, version mismatch & update checks, and standalone WebGL2 viewer windows |
+
+---
+
+## Screenshots
+
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/file-transfer.jpg" alt="MiShare File Transfer" />
+      <br />
+      <sub><strong>MiShare File Transfer</strong></sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/clipboard.jpg" alt="Cross-Device Clipboard" />
+      <br />
+      <sub><strong>Cross-Device Clipboard</strong></sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/phone-camera.jpg" alt="Wireless Phone Camera" />
+      <br />
+      <sub><strong>Phone Camera Preview</strong></sub>
+    </td>
+  </tr>
+</table>
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/interconnectivity-card.jpg" alt="Native Xiaomi Interconnectivity recognition on phone" width="260" />
+      <br />
+      <sub><strong>Native Interconnectivity Recognition</strong> (phone sees Linux as a native PC)</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/clipboard-pasting.jpg" alt="Pasting synced image from Linux on phone" width="260" />
+      <br />
+      <sub><strong>Native Clipboard Handoff</strong> (pasting directly from Linux on phone)</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 

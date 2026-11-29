@@ -6,6 +6,13 @@
 
 > [!NOTE]
 > 本项目为独立开源实现，与小米集团无官方关联，仍处于积极开发阶段。
+> 目前主要在国行 ROM / 中国区小米账号环境下实测，欢迎 Global / EEA 国际版用户测试并反馈区域兼容性问题！
+
+<p align="center">
+  <img src="docs/screenshots/screen-and-apps.jpg" alt="HyperClix Linux 桌面投屏与独立应用窗口" width="100%" />
+  <br />
+  <em>Linux 桌面上的手机主屏镜像与独立应用窗口</em>
+</p>
 
 ---
 
@@ -23,6 +30,45 @@
 | **手机相机 & 虚拟摄像头** | 无线预览手机前后摄，支持输出至 `v4l2loopback` 虚拟摄像头节点 |
 | **后台守护与系统托盘** | `hyperclixd`（Session D-Bus + `OwnedFd` 原始码流 + `StatusNotifierItem` 托盘）+ `hyperclix-p2pd`（非 root 能力沙盒 + Polkit + `rtnetlink` + `dhcproto`），关闭主界面后释放 WebKit/GPU 内存并保持后台互联 |
 | **现代桌面客户端** | Tauri 2 + React 19 + Tailwind v4 薄客户端，提供首次启动引导向导、多语言界面（`ui/src/locales/*.json`，支持社区翻译扩展）、深浅双色主题、可展开编辑的独立应用窗口尺寸记忆、统一实时 `daemon` + `ui` 日志查看与动态调级、版本校验与手动检查更新、配置持久化及独立 WebGL2 投屏/相机窗口 |
+
+---
+
+## 界面截图
+
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/file-transfer.jpg" alt="小米互传文件传输" />
+      <br />
+      <sub><strong>MiShare 文件互传</strong></sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/clipboard.jpg" alt="跨设备剪贴板同步" />
+      <br />
+      <sub><strong>跨设备剪贴板</strong></sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/phone-camera.jpg" alt="手机相机无线预览" />
+      <br />
+      <sub><strong>手机无线相机</strong></sub>
+    </td>
+  </tr>
+</table>
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/interconnectivity-card.jpg" alt="手机端原生识别互联 PC" width="260" />
+      <br />
+      <sub><strong>手机端原生互认</strong>（原生识别 Linux 互联 PC）</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/clipboard-pasting.jpg" alt="手机端直接粘贴来自 Linux 的剪贴板内容" width="260" />
+      <br />
+      <sub><strong>跨端剪贴板粘贴</strong>（手机直接粘贴来自 Linux 的图片）</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
