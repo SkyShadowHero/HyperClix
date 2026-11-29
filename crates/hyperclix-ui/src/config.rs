@@ -128,7 +128,7 @@ fn load_config_from(path: &Path) -> AppConfig {
 fn save_config_to(path: &Path, cfg: &AppConfig) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
-            .with_context(|| format!("创建配置目录失败：{}", parent.display()))?;
+            .with_context(|| format!("failed to create config directory {}", parent.display()))?;
     }
     let tmp = path.with_extension(format!("json.{}.tmp", uuid::Uuid::new_v4()));
     let json = serde_json::to_string_pretty(cfg)?;
@@ -138,10 +138,11 @@ fn save_config_to(path: &Path, cfg: &AppConfig) -> Result<()> {
         .truncate(true)
         .mode(0o600)
         .open(&tmp)
-        .with_context(|| format!("写入临时配置文件失败：{}", tmp.display()))?;
+        .with_context(|| format!("failed to write temporary config file {}", tmp.display()))?;
     file.write_all(json.as_bytes())?;
     file.sync_all()?;
-    fs::rename(&tmp, path).with_context(|| format!("保存配置文件失败：{}", path.display()))?;
+    fs::rename(&tmp, path)
+        .with_context(|| format!("failed to save config file {}", path.display()))?;
     Ok(())
 }
 

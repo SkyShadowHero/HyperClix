@@ -47,7 +47,7 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
     ensure!(
         unsafe { libc::geteuid() } != 0,
-        "hyperclixd 禁止以 root 运行；请作为普通用户或 systemd --user 服务运行"
+        "hyperclixd must not run as root; run as a regular user or systemd --user service"
     );
 
     let log_dir = cli.log_dir.unwrap_or_else(paths::logs_dir);
@@ -79,7 +79,7 @@ async fn main() -> Result<()> {
 
     let bus = Connection::session()
         .await
-        .context("连接 Session D-Bus 失败")?;
+        .context("failed to connect to Session D-Bus")?;
     let initial_account = match AccountStore::default_store().load_active().await {
         Ok(Some((record, account))) => {
             tracing::info!(
@@ -104,10 +104,10 @@ async fn main() -> Result<()> {
     bus.object_server()
         .at(DAEMON_OBJECT_PATH, daemon.clone())
         .await
-        .context("注册 hyperclixd D-Bus 对象失败")?;
+        .context("failed to register hyperclixd D-Bus object")?;
     bus.request_name(DAEMON_BUS_NAME)
         .await
-        .with_context(|| format!("申请 Session D-Bus 名称 {DAEMON_BUS_NAME} 失败"))?;
+        .with_context(|| format!("failed to acquire Session D-Bus name {DAEMON_BUS_NAME}"))?;
 
     let log_daemon = daemon.clone();
     tokio::spawn(async move {

@@ -285,7 +285,12 @@ function MainApp() {
         notify('error', e.payload);
       }),
       listen<{ ok: boolean; message: string }>('daemon://login-finished', (e) => {
-        notify(e.payload.ok ? 'info' : 'error', e.payload.message);
+        notify(
+          e.payload.ok ? 'info' : 'error',
+          e.payload.ok
+            ? translate('app.toast.loginSucceeded', { account: e.payload.message })
+            : e.payload.message,
+        );
         if (e.payload.ok) {
           setQrModalOpen(false);
           void refreshAccounts();

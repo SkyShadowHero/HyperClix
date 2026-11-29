@@ -45,36 +45,36 @@ pub(crate) async fn get_autostart_status() -> AutostartStatus {
 pub(crate) async fn set_autostart_enabled(enabled: bool) -> Result<AutostartStatus, String> {
     let proxy = manager_proxy()
         .await
-        .map_err(|e| format!("连接 systemd 用户会话 D-Bus 失败：{e}"))?;
+        .map_err(|e| format!("failed to connect to systemd user D-Bus: {e}"))?;
     if enabled {
         let _: (bool, Vec<(String, String, String)>) = proxy
             .call("EnableUnitFiles", &(vec![DAEMON_UNIT], false, true))
             .await
-            .map_err(|e| format!("启用 {DAEMON_UNIT} 开机自启失败：{e}"))?;
+            .map_err(|e| format!("failed to enable {DAEMON_UNIT} autostart: {e}"))?;
     } else {
         let _: Vec<(String, String, String)> = proxy
             .call("DisableUnitFiles", &(vec![DAEMON_UNIT], false))
             .await
-            .map_err(|e| format!("关闭 {DAEMON_UNIT} 开机自启失败：{e}"))?;
+            .map_err(|e| format!("failed to disable {DAEMON_UNIT} autostart: {e}"))?;
     }
     let _: () = proxy
         .call("Reload", &())
         .await
-        .map_err(|e| format!("重载 systemd 用户配置失败：{e}"))?;
+        .map_err(|e| format!("failed to reload systemd user daemon: {e}"))?;
     Ok(get_autostart_status().await)
 }
 
 pub(crate) async fn restart_user_daemon() -> Result<(), String> {
     let proxy = manager_proxy()
         .await
-        .map_err(|e| format!("连接 systemd 用户会话 D-Bus 失败：{e}"))?;
+        .map_err(|e| format!("failed to connect to systemd user D-Bus: {e}"))?;
     let _: () = proxy
         .call("Reload", &())
         .await
-        .map_err(|e| format!("重载 systemd 用户配置失败：{e}"))?;
+        .map_err(|e| format!("failed to reload systemd user daemon: {e}"))?;
     let _: zbus::zvariant::OwnedObjectPath = proxy
         .call("RestartUnit", &(DAEMON_UNIT, "replace"))
         .await
-        .map_err(|e| format!("重启 {DAEMON_UNIT} 失败：{e}"))?;
+        .map_err(|e| format!("failed to restart {DAEMON_UNIT}: {e}"))?;
     Ok(())
 }

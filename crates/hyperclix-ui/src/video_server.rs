@@ -110,7 +110,7 @@ impl VideoServer {
     pub(crate) async fn start(client: Arc<Mutex<Option<DaemonClient>>>) -> Result<Arc<Self>> {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
-            .context("绑定本机视频 WebSocket 端口失败")?;
+            .context("failed to bind local video WebSocket port")?;
         let port = listener.local_addr()?.port();
         let streams = Arc::new(Mutex::new(HashMap::new()));
         let server = Arc::new(Self {
@@ -280,9 +280,9 @@ impl VideoServer {
             },
         )
         .await
-        .context("WebSocket 握手失败")?;
+        .context("WebSocket handshake failed")?;
 
-        let (stream_id, token) = parsed.context("缺少鉴权参数")?;
+        let (stream_id, token) = parsed.context("missing auth parameters")?;
         let (player, is_screen, mut stop_rx) = {
             let st = self.streams.lock().await;
             let Some(active) = st.get(&stream_id) else {

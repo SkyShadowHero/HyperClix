@@ -533,7 +533,9 @@ export function OnboardingWizard({
                   },
                   {
                     label: t('wizard.envBluetooth'),
-                    detail: envCheck.daemon.bluetooth_detail,
+                    detail: envCheck.daemon.bluetooth_ok
+                      ? t('wizard.envBluetoothOnline')
+                      : envCheck.daemon.bluetooth_detail,
                     ok: envCheck.daemon.bluetooth_ok,
                   },
                   {
@@ -543,12 +545,16 @@ export function OnboardingWizard({
                   },
                   {
                     label: t('wizard.envClipboard'),
-                    detail: envCheck.daemon.wayland_clipboard_detail,
+                    detail: envCheck.daemon.wayland_clipboard_ok
+                      ? t('wizard.envClipboardAvailable', {
+                          backend: envCheck.daemon.wayland_clipboard_detail,
+                        })
+                      : envCheck.daemon.wayland_clipboard_detail,
                     ok: envCheck.daemon.wayland_clipboard_ok,
                   },
                   {
                     label: t('wizard.envVaapi'),
-                    detail: envCheck.vaapi_detail,
+                    detail: envCheck.vaapi_detail || t('wizard.envVaapiFallback'),
                     ok: envCheck.vaapi_ok,
                   },
                 ].map((row) => (

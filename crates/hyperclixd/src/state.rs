@@ -293,7 +293,7 @@ impl HyperClixDaemon {
         let target = ble_address.trim();
         if !is_valid_mac_address(target) {
             return Err(zbus::fdo::Error::InvalidArgs(format!(
-                "无效的蓝牙 MAC 地址：{ble_address}"
+                "invalid Bluetooth MAC address: {ble_address}"
             )));
         }
         {
@@ -308,13 +308,13 @@ impl HyperClixDaemon {
             }
         }
         if *cancelled.borrow() {
-            return Err(zbus::fdo::Error::Failed("连接已取消".into()));
+            return Err(zbus::fdo::Error::Failed("connection cancelled".into()));
         }
 
         let lookup = tokio::select! {
             biased;
             _ = wait_cancelled(cancelled) => {
-                return Err(zbus::fdo::Error::Failed("连接已取消".into()));
+                return Err(zbus::fdo::Error::Failed("connection cancelled".into()));
             }
             res = NearbyScanner::lookup_bluez_device(account, target) => res,
         };
@@ -333,7 +333,7 @@ impl HyperClixDaemon {
             }
         }
         if *cancelled.borrow() {
-            return Err(zbus::fdo::Error::Failed("连接已取消".into()));
+            return Err(zbus::fdo::Error::Failed("connection cancelled".into()));
         }
 
         // Short cancellable scan fallback so BlueZ discovers `AddressType` if the phone
@@ -345,7 +345,7 @@ impl HyperClixDaemon {
         let started = tokio::select! {
             biased;
             _ = wait_cancelled(cancelled) => {
-                return Err(zbus::fdo::Error::Failed("连接已取消".into()));
+                return Err(zbus::fdo::Error::Failed("connection cancelled".into()));
             }
             res = NearbyScanner::start(account, opts) => res,
         };
@@ -382,7 +382,7 @@ impl HyperClixDaemon {
             let live_devices = scanner.devices();
             let _ = scanner.close().await;
             if was_cancelled || *cancelled.borrow() {
-                return Err(zbus::fdo::Error::Failed("连接已取消".into()));
+                return Err(zbus::fdo::Error::Failed("connection cancelled".into()));
             }
             if !live_devices.is_empty() {
                 let mut st = self.state.lock().await;
@@ -405,7 +405,7 @@ impl HyperClixDaemon {
         }
 
         if *cancelled.borrow() {
-            return Err(zbus::fdo::Error::Failed("连接已取消".into()));
+            return Err(zbus::fdo::Error::Failed("connection cancelled".into()));
         }
         tracing::info!(
             "[hyperclixd] BLE device {target} not in cache/BlueZ; using minimal MAC record for direct L2CAP connect"
@@ -433,7 +433,7 @@ impl HyperClixDaemon {
             .await
             .session
             .clone()
-            .ok_or_else(|| zbus::fdo::Error::Failed("当前未连接手机".into()))
+            .ok_or_else(|| zbus::fdo::Error::Failed("not connected to phone".into()))
     }
 
     pub(crate) async fn require_session_with_id(&self) -> zbus::fdo::Result<(Session, u64)> {
@@ -441,7 +441,7 @@ impl HyperClixDaemon {
         let session = st
             .session
             .clone()
-            .ok_or_else(|| zbus::fdo::Error::Failed("当前未连接手机".into()))?;
+            .ok_or_else(|| zbus::fdo::Error::Failed("not connected to phone".into()))?;
         Ok((session, st.session_id))
     }
 
@@ -508,7 +508,7 @@ impl HyperClixDaemon {
             let session = st
                 .session
                 .clone()
-                .ok_or_else(|| anyhow::anyhow!("当前未连接手机"))?;
+                .ok_or_else(|| anyhow::anyhow!("not connected to phone"))?;
             (session, st.session_id)
         };
         let cache = paths::clipboard_cache_dir();
@@ -562,7 +562,7 @@ impl HyperClixDaemon {
             let session = st
                 .session
                 .clone()
-                .ok_or_else(|| anyhow::anyhow!("当前未连接手机"))?;
+                .ok_or_else(|| anyhow::anyhow!("not connected to phone"))?;
             (session, st.session_id)
         };
         let monitor = session.relay_monitor().await?;
@@ -667,7 +667,7 @@ impl HyperClixDaemon {
             },
             None => SessionSummary {
                 connected: false,
-                state: "未连接".into(),
+                state: "disconnected".into(),
                 link_kind: None,
                 local_ip: None,
                 peer_ip: None,
@@ -693,7 +693,7 @@ impl HyperClixDaemon {
             {
                 drop(st);
                 let _ = session.close().await;
-                return Err(anyhow::anyhow!("连接已取消"));
+                return Err(anyhow::anyhow!("connection cancelled"));
             }
             st.take_session_if(None)
         };
@@ -727,7 +727,7 @@ impl HyperClixDaemon {
                                     daemon_events.state.lock().await.session_id == my_session_id;
                                 if is_current {
                                     daemon_events
-                                        .emit_error(&format!("会话断开：{reason}"))
+                                        .emit_error(&format!("session disconnected: {reason}"))
                                         .await;
                                     tokio::spawn(async move {
                                         daemon_events
@@ -866,7 +866,7 @@ impl HyperClixDaemon {
         };
         if let Some(session) = rejected {
             let _ = session.close().await;
-            return Err(anyhow::anyhow!("连接已取消"));
+            return Err(anyhow::anyhow!("connection cancelled"));
         }
         let summary = self.build_session_summary().await;
         self.emit_session_state().await;

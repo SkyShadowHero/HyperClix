@@ -45,7 +45,7 @@ fn normalize_level(raw: &str) -> Result<&'static str, String> {
         "info" => Ok("info"),
         "debug" => Ok("debug"),
         "trace" => Ok("trace"),
-        other => Err(format!("不支持的日志等级：{other}")),
+        other => Err(format!("unsupported log level: {other}")),
     }
 }
 
@@ -241,10 +241,10 @@ pub(crate) fn current_level() -> String {
 
 pub(crate) fn set_level(level: &str) -> Result<String, String> {
     let normalized = normalize_level(level)?;
-    let handle = RELOAD.get().ok_or_else(|| "UI 日志尚未初始化".to_owned())?;
+    let handle = RELOAD.get().ok_or_else(|| "UI logging not initialized".to_owned())?;
     handle
         .reload(build_filter(normalized))
-        .map_err(|e| format!("切换 UI 日志等级失败：{e}"))?;
+        .map_err(|e| format!("failed to switch UI log level: {e}"))?;
     if let Some(slot) = LEVEL.get()
         && let Ok(mut guard) = slot.lock()
     {

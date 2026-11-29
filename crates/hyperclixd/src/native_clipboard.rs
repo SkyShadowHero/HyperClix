@@ -58,7 +58,7 @@ impl NativeMonitor {
         match x11_clipboard::probe_available() {
             Ok(desc) => Ok(desc),
             Err(x11_err) => match wl_err {
-                Some(wl) => anyhow::bail!("Wayland data-control ({wl}) 与 X11 ({x11_err:#}) 均不可用"),
+                Some(wl) => anyhow::bail!("Wayland data-control ({wl}) and X11 ({x11_err:#}) are both unavailable"),
                 None => Err(x11_err),
             },
         }
@@ -93,7 +93,7 @@ impl NativeMonitor {
                 })
             }
             Err(x11_err) => match wl_err {
-                Some(wl) => anyhow::bail!("Wayland ({wl:#}) 与 X11 ({x11_err:#}) 均不可用"),
+                Some(wl) => anyhow::bail!("Wayland ({wl:#}) and X11 ({x11_err:#}) are both unavailable"),
                 None => Err(x11_err),
             },
         }
@@ -108,7 +108,7 @@ impl NativeMonitor {
             return Ok(Some(data));
         }
         if let Some(task) = self.task.take() {
-            task.await.context("系统剪贴板监听异常退出")??;
+            task.await.context("system clipboard monitor exited unexpectedly")??;
         }
         Ok(None)
     }
@@ -130,7 +130,7 @@ impl NativeMonitor {
         }
         self.events.close();
         if let Some(task) = self.task.take() {
-            task.await.context("停止系统剪贴板监听")??;
+            task.await.context("failed to stop system clipboard monitor")??;
         }
         Ok(())
     }
@@ -152,7 +152,7 @@ async fn start_wayland() -> Result<NativeMonitor> {
         let mut watcher = match Watcher::new(ClipboardType::Regular, Seat::Unspecified) {
             Ok(watcher) => watcher,
             Err(error) => {
-                let _ = ready.send(Err(anyhow::anyhow!("Wayland data-control：{error}")));
+                let _ = ready.send(Err(anyhow::anyhow!("Wayland data-control: {error}")));
                 return Ok(());
             }
         };
@@ -161,7 +161,7 @@ async fn start_wayland() -> Result<NativeMonitor> {
             return Ok(());
         }
         let mut first = true;
-        while let Some(event) = watcher.next_event().context("读取 Wayland 剪贴板事件")? {
+        while let Some(event) = watcher.next_event().context("failed to read Wayland clipboard event")? {
             // Enabling sync must not publish the selection that predates it.
             if first {
                 first = false;
@@ -214,7 +214,7 @@ async fn start_wayland() -> Result<NativeMonitor> {
         }
         Ok(())
     });
-    let cancel = started.await.context("Wayland 剪贴板监听启动中断")??;
+    let cancel = started.await.context("Wayland clipboard monitor startup interrupted")??;
     Ok(NativeMonitor {
         backend: MonitorBackend::Wayland(cancel),
         backend_name: "Wayland",
@@ -246,10 +246,10 @@ async fn write_wayland(data: SelectionData) -> Result<()> {
         options.omit_additional_text_mime_types(true);
         options
             .copy_multi(sources)
-            .context("写入 Wayland 多格式剪贴板")
+            .context("failed to write Wayland multi-MIME clipboard")
     })
     .await
-    .context("Wayland 剪贴板写入任务退出")?
+    .context("Wayland clipboard write task exited")?
 }
 
 fn read_bounded(reader: impl Read, max_bytes: usize) -> Result<Vec<u8>> {
@@ -257,10 +257,10 @@ fn read_bounded(reader: impl Read, max_bytes: usize) -> Result<Vec<u8>> {
     let limit = (max_bytes as u64).saturating_add(1);
     std::io::Read::take(reader, limit)
         .read_to_end(&mut bytes)
-        .context("读取 Wayland 剪贴板数据")?;
+        .context("failed to read Wayland clipboard data")?;
     if bytes.len() > max_bytes {
         anyhow::bail!(
-            "剪贴板数据超过上限（>{} MiB），已跳过",
+            "clipboard payload exceeds limit (>{} MiB); skipped",
             max_bytes / (1024 * 1024)
         );
     }

@@ -89,7 +89,7 @@ impl HyperClixDaemon {
         {
             let st = self.state.lock().await;
             if st.session.is_some() {
-                return Err(fdo::Error::Failed("请先断开当前手机连接再删除账号".into()));
+                return Err(fdo::Error::Failed("disconnect from phone before removing account".into()));
             }
         }
         let store = AccountStore::default_store();
@@ -153,9 +153,9 @@ impl HyperClixDaemon {
                                 if st.login_gen == my_gen {
                                     st.account = Some(account);
                                 }
-                                (true, format!("已登录并签发证书：{}", record.display_name()))
+                                (true, record.display_name())
                             }
-                            Err(err) => (false, format!("授权已保存，但签发证书失败：{err:#}")),
+                            Err(err) => (false, format!("authorization saved, but certificate issuance failed: {err:#}")),
                         },
                         Err(err) => {
                             let _ = tokio::fs::remove_dir_all(&staging_for_task).await;
@@ -183,7 +183,7 @@ impl HyperClixDaemon {
         };
         if let Some(dir) = superseded_staging {
             let _ = tokio::fs::remove_dir_all(dir).await;
-            return Err(fdo::Error::Failed("登录请求已被取代或已取消".into()));
+            return Err(fdo::Error::Failed("login request superseded or cancelled".into()));
         }
         Ok(info_json)
     }
@@ -216,7 +216,7 @@ impl HyperClixDaemon {
             .await
             .account
             .clone()
-            .ok_or_else(|| fdo::Error::Failed("请先加载本机身份".into()))?;
+            .ok_or_else(|| fdo::Error::Failed("local account identity not loaded".into()))?;
         let mut opts = NearbyOptions::default();
         if timeout_secs > 0 {
             opts.duration = Duration::from_secs(timeout_secs.clamp(2, 30));
@@ -305,7 +305,7 @@ impl HyperClixDaemon {
             .await
             .account
             .clone()
-            .ok_or_else(|| fdo::Error::Failed("请先加载本机身份".into()))?;
+            .ok_or_else(|| fdo::Error::Failed("local account identity not loaded".into()))?;
         let peer_ip: Ipv4Addr = peer_ip
             .trim()
             .parse()
@@ -333,13 +333,13 @@ impl HyperClixDaemon {
                             req
                         } else {
                             return Err(fdo::Error::Failed(format!(
-                                "本机与手机 {peer_ip} 不在同一局域网"
+                                "host and phone {peer_ip} are not on the same LAN"
                             )));
                         }
                     }
                     None => {
                         return Err(fdo::Error::Failed(format!(
-                            "本机与手机 {peer_ip} 不在同一局域网"
+                            "host and phone {peer_ip} are not on the same LAN"
                         )));
                     }
                 },
@@ -348,7 +348,7 @@ impl HyperClixDaemon {
         let (guard, mut cancelled) = self.begin_connect().await;
         let upgrader = tokio::select! {
             biased;
-            _ = wait_cancelled(&mut cancelled) => return Err(fdo::Error::Failed("连接已取消".into())),
+            _ = wait_cancelled(&mut cancelled) => return Err(fdo::Error::Failed("connection cancelled".into())),
             res = prepare_optional_upgrader(&account, wifi_iface) => res,
         };
         let options = ConnectOptions {
@@ -363,7 +363,7 @@ impl HyperClixDaemon {
             .map_err(dbus_err)?;
         if *cancelled.borrow() {
             let _ = session.close().await;
-            return Err(fdo::Error::Failed("连接已取消".into()));
+            return Err(fdo::Error::Failed("connection cancelled".into()));
         }
         if let Some(u) = upgrader {
             u.spawn_inbound_handler(session.clone(), Duration::from_secs(30));
@@ -389,7 +389,7 @@ impl HyperClixDaemon {
             .await
             .account
             .clone()
-            .ok_or_else(|| fdo::Error::Failed("请先加载本机身份".into()))?;
+            .ok_or_else(|| fdo::Error::Failed("local account identity not loaded".into()))?;
         let local_ip: Ipv4Addr = if local_ip.trim().is_empty() {
             Ipv4Addr::UNSPECIFIED
         } else {
@@ -405,7 +405,7 @@ impl HyperClixDaemon {
             .await?;
         let upgrader = tokio::select! {
             biased;
-            _ = wait_cancelled(&mut cancelled) => return Err(fdo::Error::Failed("连接已取消".into())),
+            _ = wait_cancelled(&mut cancelled) => return Err(fdo::Error::Failed("connection cancelled".into())),
             res = prepare_optional_upgrader(&account, wifi_iface) => res,
         };
         let options = ConnectOptions {
@@ -420,7 +420,7 @@ impl HyperClixDaemon {
                 .map_err(dbus_err)?;
         if *cancelled.borrow() {
             let _ = session.close().await;
-            return Err(fdo::Error::Failed("连接已取消".into()));
+            return Err(fdo::Error::Failed("connection cancelled".into()));
         }
         if let Some(u) = upgrader {
             u.spawn_inbound_handler(session.clone(), Duration::from_secs(30));
@@ -445,10 +445,10 @@ impl HyperClixDaemon {
             .await
             .account
             .clone()
-            .ok_or_else(|| fdo::Error::Failed("请先加载本机身份".into()))?;
+            .ok_or_else(|| fdo::Error::Failed("local account identity not loaded".into()))?;
         if account.profile() != DeviceProfile::Pc {
             return Err(fdo::Error::Failed(
-                "OTHER_PC 身份不支持 Wi-Fi Direct，请切换至 PC (4) 账号".into(),
+                "OTHER_PC profile does not support Wi-Fi Direct; switch to a PC (4) account".into(),
             ));
         }
         let name = resolve_device_name(device_name);
@@ -458,7 +458,7 @@ impl HyperClixDaemon {
             .await?;
         let upgrader = tokio::select! {
             biased;
-            _ = wait_cancelled(&mut cancelled) => return Err(fdo::Error::Failed("连接已取消".into())),
+            _ = wait_cancelled(&mut cancelled) => return Err(fdo::Error::Failed("connection cancelled".into())),
             res = UpgradeClient::new(wifi_iface) => res.map_err(dbus_err)?,
         };
         let options = ConnectOptions {
@@ -485,7 +485,7 @@ impl HyperClixDaemon {
         }
         if *cancelled.borrow() {
             let _ = session.close().await;
-            return Err(fdo::Error::Failed("连接已取消".into()));
+            return Err(fdo::Error::Failed("connection cancelled".into()));
         }
         let summary = self
             .attach_session(session, name, Some(&cancelled), Some(guard.seq()))
@@ -508,7 +508,7 @@ impl HyperClixDaemon {
             .await
             .account
             .clone()
-            .ok_or_else(|| fdo::Error::Failed("请先加载本机身份".into()))?;
+            .ok_or_else(|| fdo::Error::Failed("local account identity not loaded".into()))?;
         let preferred_local_ip = if local_ip.trim().is_empty() {
             None
         } else {
@@ -538,7 +538,7 @@ impl HyperClixDaemon {
         };
         let upgrader = tokio::select! {
             biased;
-            _ = wait_cancelled(&mut cancelled) => return Err(fdo::Error::Failed("连接已取消".into())),
+            _ = wait_cancelled(&mut cancelled) => return Err(fdo::Error::Failed("connection cancelled".into())),
             res = prepare_optional_upgrader(&account, &effective_wifi_iface) => res,
         };
         let options = ConnectOptions {
@@ -557,7 +557,7 @@ impl HyperClixDaemon {
         .map_err(dbus_err)?;
         if *cancelled.borrow() {
             let _ = session.close().await;
-            return Err(fdo::Error::Failed("连接已取消".into()));
+            return Err(fdo::Error::Failed("connection cancelled".into()));
         }
         if session.link_kind() == Some(LinkKind::Lan)
             && let Some(u) = upgrader
@@ -581,16 +581,16 @@ impl HyperClixDaemon {
         let (session, expected_session_id) = self.require_session_with_id().await?;
         if session.account().profile() != DeviceProfile::Pc {
             return Err(fdo::Error::Failed(
-                "OTHER_PC 身份不支持 Wi-Fi Direct，请切换至 PC (4) 账号".into(),
+                "OTHER_PC profile does not support Wi-Fi Direct; switch to a PC (4) account".into(),
             ));
         }
         if session.link_kind() != Some(LinkKind::Lan) {
-            return Err(fdo::Error::Failed("当前不在局域网链路上".into()));
+            return Err(fdo::Error::Failed("not currently on a LAN link".into()));
         }
         let (guard, mut cancelled) = self.begin_connect().await;
         let upgrader = tokio::select! {
             biased;
-            _ = wait_cancelled(&mut cancelled) => return Err(fdo::Error::Failed("连接已取消".into())),
+            _ = wait_cancelled(&mut cancelled) => return Err(fdo::Error::Failed("connection cancelled".into())),
             res = UpgradeClient::new(wifi_iface) => res.map_err(dbus_err)?,
         };
         upgrader
@@ -646,7 +646,7 @@ impl HyperClixDaemon {
             .await
             .clipboard
             .clone()
-            .ok_or_else(|| fdo::Error::Failed("剪贴板同步未开启".into()))?;
+            .ok_or_else(|| fdo::Error::Failed("clipboard sync is not enabled".into()))?;
         clip.send_text(text).await.map_err(dbus_err)?;
         self.record_clipboard_entry(ClipboardHistoryEntry {
             direction: "outgoing".into(),
@@ -683,7 +683,7 @@ impl HyperClixDaemon {
             max_managed_concurrent: 1,
             max_channels: 1,
             supports_concurrent_p2p: false,
-            detail: "无法检测网卡硬件并发能力，建议使用 OTHER_PC (21)".into(),
+            detail: "unable to probe Wi-Fi concurrency; OTHER_PC (21) recommended".into(),
         });
         let p2p_available = wifi_conc.supports_concurrent_p2p;
 
@@ -693,13 +693,13 @@ impl HyperClixDaemon {
                     .await
                 {
                     Ok(proxy) => match proxy.call_method("GetManagedObjects", &()).await {
-                        Ok(_) => (true, "BlueZ 服务在线".into()),
-                        Err(err) => (false, format!("BlueZ 未响应：{err}")),
+                        Ok(_) => (true, String::new()),
+                        Err(err) => (false, format!("BlueZ not responding: {err}")),
                     },
-                    Err(err) => (false, format!("无法访问 BlueZ：{err}")),
+                    Err(err) => (false, format!("unable to reach BlueZ: {err}")),
                 }
             }
-            Err(err) => (false, format!("无法连接 System D-Bus：{err}")),
+            Err(err) => (false, format!("unable to connect to System D-Bus: {err}")),
         };
 
         let (wayland_clipboard_ok, wayland_clipboard_detail) =
@@ -708,7 +708,7 @@ impl HyperClixDaemon {
                 .unwrap_or_else(|e| Err(anyhow::anyhow!("{e}")))
                 .map_or_else(
                     |err| (false, format!("{err:#}")),
-                    |detail| (true, format!("{detail} 可用")),
+                    |detail| (true, detail),
                 );
 
         let dto = EnvCheckDto {
@@ -739,13 +739,13 @@ impl HyperClixDaemon {
     async fn set_received_dir(&self, path: &str) -> fdo::Result<()> {
         let trimmed = path.trim();
         if trimmed.is_empty() {
-            return Err(fdo::Error::InvalidArgs("接收目录不能为空".into()));
+            return Err(fdo::Error::InvalidArgs("received directory cannot be empty".into()));
         }
         let dir = PathBuf::from(trimmed);
         tokio::fs::create_dir_all(&dir).await.map_err(dbus_err)?;
         let meta = tokio::fs::metadata(&dir).await.map_err(dbus_err)?;
         if !meta.is_dir() {
-            return Err(fdo::Error::InvalidArgs("指定路径不是目录".into()));
+            return Err(fdo::Error::InvalidArgs("specified path is not a directory".into()));
         }
         self.state.lock().await.received_dir.send_replace(dir);
         Ok(())
@@ -763,7 +763,7 @@ impl HyperClixDaemon {
             let session = st
                 .session
                 .clone()
-                .ok_or_else(|| fdo::Error::Failed("当前未连接手机".into()))?;
+                .ok_or_else(|| fdo::Error::Failed("not connected to phone".into()))?;
             (session, st.device_name.clone())
         };
         let path_bufs: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
@@ -887,7 +887,7 @@ impl HyperClixDaemon {
             .await
             .relay
             .clone()
-            .ok_or_else(|| fdo::Error::Failed("应用接力未开启".into()))?;
+            .ok_or_else(|| fdo::Error::Failed("app relay is not enabled".into()))?;
         let result = match monitor.open_external_content().await.map_err(dbus_err)? {
             Some(RelayOpened::External(target)) => RelayOpenResult::External { target },
             Some(RelayOpened::File(path)) => RelayOpenResult::File {
@@ -897,10 +897,10 @@ impl HyperClixDaemon {
                 let app = monitor
                     .state()
                     .app
-                    .ok_or_else(|| fdo::Error::Failed("手机当前没有可接力的应用或内容".into()))?;
+                    .ok_or_else(|| fdo::Error::Failed("no active app or content to relay from phone".into()))?;
                 if app.package.is_empty() {
                     return Err(fdo::Error::Failed(
-                        "应用接力的包名为空，无法打开 App".into(),
+                        "relay app package name is empty; cannot open app".into(),
                     ));
                 }
                 RelayOpenResult::App {
@@ -967,7 +967,7 @@ impl HyperClixDaemon {
             .screens
             .get(stream_id)
             .map(|a| a.screen.clone())
-            .ok_or_else(|| fdo::Error::InvalidArgs("未知投屏通道".into()))?;
+            .ok_or_else(|| fdo::Error::InvalidArgs("unknown screen stream".into()))?;
         screen.resize_app(width, height).await.map_err(dbus_err)
     }
 
@@ -985,7 +985,7 @@ impl HyperClixDaemon {
             .screens
             .get(stream_id)
             .map(|a| a.screen.clone())
-            .ok_or_else(|| fdo::Error::InvalidArgs("未知投屏通道".into()))?;
+            .ok_or_else(|| fdo::Error::InvalidArgs("unknown screen stream".into()))?;
         let path_bufs: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
         screen.drop_files(path_bufs, x, y).await.map_err(dbus_err)?;
         Ok(())
@@ -996,7 +996,7 @@ impl HyperClixDaemon {
         let active = st
             .screens
             .get(stream_id)
-            .ok_or_else(|| fdo::Error::InvalidArgs("未知投屏通道".into()))?;
+            .ok_or_else(|| fdo::Error::InvalidArgs("unknown screen stream".into()))?;
         if let Some(bridge) = &active.bridge {
             bridge.request_keyframe();
         }

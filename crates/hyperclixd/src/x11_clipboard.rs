@@ -93,7 +93,7 @@ impl Atoms {
 fn create_wake_pipe() -> Result<(OwnedFd, OwnedFd)> {
     let mut fds = [0i32; 2];
     if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
-        return Err(std::io::Error::last_os_error()).context("创建 X11 唤醒管道失败");
+        return Err(std::io::Error::last_os_error()).context("failed to create X11 wake pipe");
     }
     for fd in fds {
         unsafe {
@@ -121,22 +121,22 @@ fn poll_fds(x11_fd: i32, wake_fd: i32, timeout_ms: i32) -> Result<()> {
         }
         let err = std::io::Error::last_os_error();
         if err.kind() != std::io::ErrorKind::Interrupted {
-            return Err(err).context("X11 剪贴板事件轮询失败");
+            return Err(err).context("X11 clipboard event poll failed");
         }
     }
 }
 
 pub(crate) fn probe_available() -> Result<String> {
     if std::env::var_os("DISPLAY").is_none() {
-        bail!("未设置 DISPLAY，X11/XWayland 不可用");
+        bail!("DISPLAY not set; X11/XWayland unavailable");
     }
-    let (conn, _) = RustConnection::connect(None).context("连接 X11/XWayland DISPLAY 失败")?;
+    let (conn, _) = RustConnection::connect(None).context("failed to connect to X11/XWayland DISPLAY")?;
     conn.xfixes_query_version(5, 0)
-        .context("请求 XFixes 扩展失败")?
+        .context("XFixes extension request failed")?
         .reply()
-        .context("XFixes 扩展不可用")?;
+        .context("XFixes extension unavailable")?;
     Ok(if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-        "XWayland / X11 (XFixes，兼容 Ubuntu GNOME)".into()
+        "XWayland / X11 (XFixes)".into()
     } else {
         "X11 (XFixes)".into()
     })
@@ -146,7 +146,7 @@ pub(crate) async fn start() -> Result<(X11Handle, mpsc::Receiver<SelectionData>,
     let (events, receive) = mpsc::channel(8);
     let (ready, started) = oneshot::channel();
     let task = tokio::task::spawn_blocking(move || run_x11_loop(events, ready));
-    let handle = started.await.context("X11 剪贴板监听启动中断")??;
+    let handle = started.await.context("X11 clipboard monitor startup interrupted")??;
     Ok((handle, receive, task))
 }
 
@@ -376,14 +376,14 @@ fn run_x11_loop(
 ) -> Result<()> {
     let init = (|| -> Result<(X11State, OwnedFd, X11Handle)> {
         if std::env::var_os("DISPLAY").is_none() {
-            bail!("未设置 DISPLAY，X11/XWayland 不可用");
+            bail!("DISPLAY not set; X11/XWayland unavailable");
         }
         let (conn, screen_num) =
-            RustConnection::connect(None).context("连接 X11/XWayland DISPLAY 失败")?;
+            RustConnection::connect(None).context("failed to connect to X11/XWayland DISPLAY")?;
         conn.xfixes_query_version(5, 0)
-            .context("请求 XFixes 扩展失败")?
+            .context("XFixes extension request failed")?
             .reply()
-            .context("XFixes 扩展不可用")?;
+            .context("XFixes extension unavailable")?;
         let atoms = Atoms::intern(&conn)?;
         let root = conn.setup().roots[screen_num].root;
         let win = conn.generate_id()?;
@@ -448,7 +448,7 @@ fn run_x11_loop(
             }
         }
         let mut selection_changed = false;
-        while let Some(ev) = state.conn.poll_for_event().context("读取 X11 剪贴板事件")? {
+        while let Some(ev) = state.conn.poll_for_event().context("failed to read X11 clipboard event")? {
             match ev {
                 Event::SelectionRequest(req) => state.handle_selection_request(&req),
                 Event::SelectionClear(_) => {

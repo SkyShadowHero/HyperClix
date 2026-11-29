@@ -39,7 +39,7 @@ impl ClipboardBridge {
                 );
                 daemon
                     .emit_phase(&format!(
-                        "剪贴板：系统剪贴板后台监听不可用（{err:#}），仅保留手动/远端同步"
+                        "clipboard: system clipboard monitor unavailable ({err:#}); manual/remote sync only"
                     ))
                     .await;
                 None
@@ -60,7 +60,7 @@ impl ClipboardBridge {
         let task = tokio::spawn(async move {
             if let Err(err) = run_bridge(clipboard, native, stopped, &daemon, &cache).await {
                 tracing::warn!("[hyperclixd] clipboard bridge stopped with error: {err:#}");
-                daemon.emit_error(&format!("跨设备剪贴板：{err:#}")).await;
+                daemon.emit_error(&format!("clipboard sync: {err:#}")).await;
             }
             if !*stopped_check.borrow() {
                 let cleared = {
@@ -148,7 +148,7 @@ async fn run_bridge(
                     break Err(err);
                 }
                 if let Err(err) = changed {
-                    break Err(err).context("跨设备剪贴板状态监控已退出");
+                    break Err(err).context("clipboard state watcher exited");
                 }
             }
             data = async {
@@ -180,7 +180,7 @@ async fn run_bridge(
                             content: dto,
                         }).await;
                         daemon
-                            .emit_phase(&format!("剪贴板：本机已同步到手机 · {}", summary(&content)))
+                            .emit_phase(&format!("clipboard: synced local -> phone ({})", summary(&content)))
                             .await;
                     }
                     Err(err) => {
@@ -228,7 +228,7 @@ async fn run_bridge(
                     let _ = HyperClixDaemon::clipboard_content_received(&em, &json).await;
                 }
                 daemon
-                    .emit_phase(&format!("剪贴板：手机已同步到本机 · {}", summary(&content)))
+                    .emit_phase(&format!("clipboard: synced phone -> local ({})", summary(&content)))
                     .await;
             }
         }
@@ -243,8 +243,8 @@ async fn run_bridge(
 fn ensure_running(state: &ClipboardState) -> Result<()> {
     match state {
         ClipboardState::Running => Ok(()),
-        ClipboardState::Closed(reason) => bail!("跨设备剪贴板已关闭：{reason}"),
-        ClipboardState::Failed(reason) => bail!("跨设备剪贴板失败：{reason}"),
+        ClipboardState::Closed(reason) => bail!("clipboard sync closed: {reason}"),
+        ClipboardState::Failed(reason) => bail!("clipboard sync failed: {reason}"),
     }
 }
 
@@ -267,7 +267,7 @@ async fn local_content(data: &SelectionData, cache: &Path) -> Result<ClipboardCo
             .get("text/html")
             .map(|bytes| String::from_utf8(bytes.clone()))
             .transpose()
-            .context("本机 HTML 不是有效 UTF-8")?,
+            .context("local HTML is not valid UTF-8")?,
         files: Vec::new(),
     };
     if let Some(uris) = data
@@ -348,14 +348,14 @@ async fn remote_selection(content: &ClipboardContent) -> Result<SelectionData> {
             if file.mime_type == "image/universal-bmp" {
                 let png = tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
                     let img = image::load_from_memory_with_format(&bytes, image::ImageFormat::Bmp)
-                        .context("解码手机剪贴板 BMP 图片")?;
+                        .context("failed to decode phone clipboard BMP image")?;
                     let mut out = Cursor::new(Vec::new());
                     img.write_to(&mut out, image::ImageFormat::Png)
-                        .context("转码剪贴板 BMP 为 PNG")?;
+                        .context("failed to transcode clipboard BMP to PNG")?;
                     Ok(out.into_inner())
                 })
                 .await
-                .context("BMP 转码任务失败")??;
+                .context("BMP transcode task failed")??;
                 data.0.insert("image/png".into(), png);
             } else {
                 data.0.insert(file.mime_type.clone(), bytes);
@@ -368,15 +368,15 @@ async fn remote_selection(content: &ClipboardContent) -> Result<SelectionData> {
 fn summary(content: &ClipboardContent) -> String {
     let mut kinds = Vec::new();
     if content.text.is_some() {
-        kinds.push("文本".to_owned());
+        kinds.push("text".to_owned());
     }
     if content.html.is_some() {
         kinds.push("HTML".to_owned());
     }
     if !content.files.is_empty() {
-        kinds.push(format!("{} 个图片/文件", content.files.len()));
+        kinds.push(format!("{} file(s)", content.files.len()));
     }
-    kinds.join("、")
+    kinds.join(", ")
 }
 
 pub(crate) fn file_uri_to_path(uri: &str) -> Option<PathBuf> {

@@ -329,7 +329,7 @@ pub(crate) async fn check_environment(state: State<'_, UiState>) -> Result<FullE
     Ok(FullEnvCheck {
         daemon,
         vaapi_ok: vaapi.is_some(),
-        vaapi_detail: vaapi.unwrap_or_else(|| "未检测到 VA-API，将自动使用软件解码".into()),
+        vaapi_detail: vaapi.unwrap_or_default(),
     })
 }
 
@@ -376,7 +376,7 @@ pub(crate) async fn set_log_level(
 pub(crate) async fn open_path_in_shell(path: String) -> Result<(), String> {
     let trimmed = path.trim();
     if trimmed.is_empty() {
-        return Err("路径为空".into());
+        return Err("path is empty".into());
     }
     let _ = tokio::fs::create_dir_all(trimmed).await;
     tauri_plugin_opener::open_path(trimmed, None::<&str>).map_err(err_str)
@@ -455,7 +455,7 @@ pub(crate) async fn begin_qr_login(
         .map_err(err_str)?;
     let bytes = tokio::fs::read(&info.image_path)
         .await
-        .map_err(|e| format!("读取二维码图片失败：{e}"))?;
+        .map_err(|e| format!("failed to read QR image: {e}"))?;
     let image_data_url = format!("data:image/png;base64,{}", BASE64.encode(bytes));
     Ok(QrLoginUiInfo {
         image_data_url,
@@ -814,7 +814,7 @@ pub(crate) async fn open_desktop_viewer(
         .open_desktop()
         .await
         .map_err(err_str)?;
-    launch_screen_viewer(&app, &state, meta, stream, "手机桌面").await
+    launch_screen_viewer(&app, &state, meta, stream, "Phone Desktop").await
 }
 
 #[tauri::command]
@@ -828,7 +828,7 @@ pub(crate) async fn attach_screen_viewer(
         .attach_screen()
         .await
         .map_err(err_str)?;
-    launch_screen_viewer(&app, &state, meta, stream, "手机应用").await
+    launch_screen_viewer(&app, &state, meta, stream, "Phone App").await
 }
 
 #[tauri::command]
@@ -889,7 +889,7 @@ pub(crate) async fn open_camera_viewer(
     );
     let (w, h) = (meta.width, meta.height);
     let bootstrap = state.video.register_camera(meta, player).await;
-    viewer::launch_viewer_window(&app, state.video.clone(), bootstrap, "手机相机", w, h).await
+    viewer::launch_viewer_window(&app, state.video.clone(), bootstrap, "Phone Camera", w, h).await
 }
 
 #[tauri::command]
@@ -901,7 +901,7 @@ pub(crate) async fn get_viewer_bootstrap(
         .video
         .get_bootstrap(&stream_id)
         .await
-        .ok_or_else(|| "投屏通道已关闭".into())
+        .ok_or_else(|| "screen stream closed".into())
 }
 
 #[tauri::command]
@@ -990,7 +990,7 @@ pub(crate) async fn send_screen_nav(
         "back" => ScreenInputDto::Back,
         "home" => ScreenInputDto::Home,
         "recents" => ScreenInputDto::Recents,
-        _ => return Err("未知导航指令".into()),
+        _ => return Err("unknown navigation action".into()),
     };
     state
         .require_daemon()

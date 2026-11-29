@@ -180,5 +180,5 @@ fn main() {
             commands::close_viewer,
         ])
         .run(tauri::generate_context!())
-        .expect("运行 HyperClix Tauri 窗口失败");
+        .expect("failed to run HyperClix Tauri window");
 }

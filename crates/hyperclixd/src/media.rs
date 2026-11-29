@@ -27,10 +27,10 @@ impl HyperClixDaemon {
         };
         if !session_valid {
             let _ = screen.close().await;
-            anyhow::bail!("会话已断开或已切换，投屏已取消");
+            anyhow::bail!("session disconnected or replaced; screen stream cancelled");
         }
         let cfg = screen.configuration();
-        let (reader, writer) = match StdUnixStream::pair().context("创建投屏 socketpair 失败")
+        let (reader, writer) = match StdUnixStream::pair().context("failed to create screen socketpair")
         {
             Ok(pair) => pair,
             Err(err) => {
@@ -178,7 +178,7 @@ impl HyperClixDaemon {
         if let Some((bridge, screen)) = stale {
             let _ = bridge.close().await;
             let _ = screen.close().await;
-            anyhow::bail!("会话已断开或已切换，投屏已取消");
+            anyhow::bail!("session disconnected or replaced; screen stream cancelled");
         }
         let owned: std::os::fd::OwnedFd = reader.into();
         Ok((meta_json, OwnedFd::from(owned)))
@@ -263,7 +263,7 @@ impl HyperClixDaemon {
         if let Some((bridge, preview)) = stale {
             let _ = bridge.close().await;
             let _ = preview.close().await;
-            return Err(fdo::Error::Failed("会话已断开或已切换，相机已取消".into()));
+            return Err(fdo::Error::Failed("session disconnected or replaced; camera stream cancelled".into()));
         }
         let owned: std::os::fd::OwnedFd = reader.into();
         Ok((meta_json, OwnedFd::from(owned)))
@@ -281,7 +281,7 @@ impl HyperClixDaemon {
             .screens
             .get(stream_id)
             .map(|a| a.screen.clone())
-            .ok_or_else(|| fdo::Error::InvalidArgs("未知投屏通道".into()))?;
+            .ok_or_else(|| fdo::Error::InvalidArgs("unknown screen stream".into()))?;
         match input {
             ScreenInputDto::Mouse {
                 action,

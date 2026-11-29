@@ -43,7 +43,7 @@ pub(crate) async fn ensure_daemon() -> Result<DaemonClient> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .with_context(|| format!("启动后台守护进程 {} 失败", bin.display()))?;
+        .with_context(|| format!("failed to spawn daemon {}", bin.display()))?;
     std::thread::spawn(move || {
         let _ = child.wait();
     });
@@ -55,7 +55,7 @@ pub(crate) async fn ensure_daemon() -> Result<DaemonClient> {
             return Ok(client);
         }
     }
-    anyhow::bail!("等待 hyperclixd 上线超时，请检查日志")
+    anyhow::bail!("timed out waiting for hyperclixd to come online; check logs")
 }
 
 /// Forward every Session D-Bus signal from `hyperclixd` to the Tauri frontend,
@@ -110,7 +110,7 @@ pub(crate) fn spawn_signal_forwarder(
                                 video.close_all().await;
                                 let disconnected = hyperclix_ipc::SessionSummary {
                                     connected: false,
-                                    state: "未连接".into(),
+                                    state: "disconnected".into(),
                                     link_kind: None,
                                     local_ip: None,
                                     peer_ip: None,
