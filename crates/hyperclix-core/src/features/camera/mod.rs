@@ -165,10 +165,14 @@ impl CameraPreview {
                     session.local_ip_for_peer(config.ip)
                 };
                 tracing::info!(
-                    "[camera] feed={}:{} local_ip={} video_format={}",
+                    "[camera] feed={}:{} local_ip={} camera_id={} requested={}x{} output_streams={:?} video_format={}",
                     config.ip,
                     config.port,
                     local_ip,
+                    options.camera_id,
+                    options.width,
+                    options.height,
+                    config.output_streams,
                     config.video_format,
                 );
                 std::mem::forget(claim);

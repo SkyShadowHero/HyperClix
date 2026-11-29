@@ -12,8 +12,9 @@ use tokio::{net::TcpStream, sync::mpsc};
 
 pub(super) fn wfd_capabilities(port: u16, key: Option<[u8; 16]>) -> BTreeMap<&'static str, String> {
     let video_formats = if key.is_some() {
-        // CEA 1080p30/60 + 720p30/60 + 480p60 for camera preview streams.
-        "28 00 03 1f 000001e1 00000000 00000000 00 0000 0000 00 none none"
+        // Advertise full CEA + VESA + HH video mode masks for camera preview streams
+        // so all phone-reported preview resolutions (720p, 1080p, 4:3, etc.) negotiate cleanly.
+        "40 00 03 1f 0001ffff 1fffffff 00000fff 00 0000 0000 00 none none"
     } else {
         "28 00 03 1f 00000020 00000000 00000000 00 0000 0000 00 none none"
     };
@@ -83,6 +84,8 @@ pub(super) struct RtpState {
     camera_primed: bool,
     camera_started_at: Instant,
     camera_skipped_chunks: u32,
+    first_rtp_logged: bool,
+    dropped_non_ts_logged: bool,
     control: Arc<Control>,
     tx: mpsc::Sender<Vec<u8>>,
     sequence: RtpSequence,
@@ -101,6 +104,8 @@ impl RtpState {
             camera_primed: camera.is_none(),
             camera_started_at: Instant::now(),
             camera_skipped_chunks: 0,
+            first_rtp_logged: false,
+            dropped_non_ts_logged: false,
             control,
             tx,
             sequence: RtpSequence::default(),
@@ -130,7 +135,27 @@ impl RtpState {
                 "RTP sequence gap ({gap} packets lost); requesting IDR refresh"
             ));
         }
+        if !self.first_rtp_logged {
+            self.first_rtp_logged = true;
+            tracing::info!(
+                "[media={:p}] first RTP packet: len={} payload_len={} pt={} head={:02x?}",
+                Arc::as_ptr(&self.control),
+                packet.len(),
+                payload.len(),
+                packet.get(1).map_or(0, |b| b & 0x7f),
+                &payload[..payload.len().min(8)],
+            );
+        }
         if payload.first() != Some(&0x47) || !payload.len().is_multiple_of(188) {
+            if !self.dropped_non_ts_logged {
+                self.dropped_non_ts_logged = true;
+                tracing::warn!(
+                    "[media={:p}] ignoring non-MPEG-TS RTP payload: len={} head={:02x?}",
+                    Arc::as_ptr(&self.control),
+                    payload.len(),
+                    &payload[..payload.len().min(8)],
+                );
+            }
             return Ok(());
         }
         if let Some(decoder) = self.camera.as_mut() {
@@ -323,6 +348,12 @@ impl RtspState {
                     .lines()
                     .filter_map(|l| l.split_once(':').map(|(k, v)| (k.trim(), v.trim())))
                     .collect();
+                if let Some(fmt) = values.get("wfd_video_formats") {
+                    tracing::info!(
+                        "[media={:p}] RTSP SET_PARAMETER wfd_video_formats={fmt}",
+                        Arc::as_ptr(&self.control)
+                    );
+                }
                 if let Some(value) = values.get("wfd_presentation_URL") {
                     self.url = value
                         .split_whitespace()

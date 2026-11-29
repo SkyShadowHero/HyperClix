@@ -114,7 +114,9 @@ impl Drop for MediaPlayer {
 
 fn probe_options(hint: &str, desktop_audio: bool) -> (&'static str, &'static str) {
     if hint.starts_with("camera.") {
-        ("2097152", "2000000")
+        // Camera ES is already SPS/PPS-primed by the WFD receiver and carries no container PTS;
+        // a small probe window lets libav open on the first IDR frame instead of buffering megabytes.
+        ("65536", "200000")
     } else if desktop_audio {
         ("1048576", "500000")
     } else {
