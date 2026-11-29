@@ -29,6 +29,23 @@ impl HyperClixDaemon {
         env!("CARGO_PKG_VERSION").into()
     }
 
+    async fn get_recent_logs(&self) -> fdo::Result<String> {
+        let buf = self.state.lock().await.log_buffer.clone();
+        let entries: Vec<hyperclix_ipc::LogEntryDto> = buf
+            .lock()
+            .map(|g| g.iter().cloned().collect())
+            .unwrap_or_default();
+        serde_json::to_string(&entries).map_err(dbus_err)
+    }
+
+    async fn get_log_level(&self) -> String {
+        hyperclix_core::logging::current_level()
+    }
+
+    async fn set_log_level(&self, level: &str) -> fdo::Result<String> {
+        hyperclix_core::logging::set_level(level).map_err(dbus_err)
+    }
+
     async fn shutdown(&self) {
         self.request_shutdown().await;
     }
@@ -1012,7 +1029,10 @@ impl HyperClixDaemon {
     ) -> zbus::Result<()>;
 
     #[zbus(signal)]
-    pub(crate) async fn phase_changed(em: &SignalEmitter<'_>, message: &str) -> zbus::Result<()>;
+    pub(crate) async fn logs_emitted(
+        em: &SignalEmitter<'_>,
+        entries_json: &str,
+    ) -> zbus::Result<()>;
 
     #[zbus(signal)]
     pub(crate) async fn login_finished(

@@ -140,9 +140,14 @@ pub(crate) fn spawn_signal_forwarder(
                                     let _ = app.emit("daemon://session-state", json);
                                 }
                             }
-                            "PhaseChanged" => {
-                                if let Ok(msg) = signal.body().deserialize::<String>() {
-                                    let _ = app.emit("daemon://phase", msg);
+                            "LogsEmitted" => {
+                                if let Ok(json) = signal.body().deserialize::<String>()
+                                    && let Ok(entries) =
+                                        serde_json::from_str::<Vec<hyperclix_ipc::LogEntryDto>>(
+                                            &json,
+                                        )
+                                {
+                                    let _ = app.emit("log://entries", entries);
                                 }
                             }
                             "LoginFinished" => {

@@ -236,6 +236,14 @@ export interface FullEnvCheck {
   vaapi_detail: string;
 }
 
+export interface LogEntryDto {
+  ts_ms: number;
+  level: 'ERROR' | 'WARN' | 'INFO' | 'DEBUG' | 'TRACE' | string;
+  source: 'daemon' | 'ui' | string;
+  target: string;
+  message: string;
+}
+
 export const api = {
   isDebugMode: () => invoke<boolean>('is_debug_mode'),
   takePendingUiAction: () => invoke<string | null>('take_pending_ui_action'),
@@ -250,6 +258,9 @@ export const api = {
   checkAppUpdate: () => invoke<UpdateCheckResult>('check_app_update'),
   checkEnvironment: () => invoke<FullEnvCheck>('check_environment'),
   getLogsDir: () => invoke<string>('get_logs_dir'),
+  getRecentLogs: () => invoke<LogEntryDto[]>('get_recent_logs'),
+  getLogLevel: () => invoke<string>('get_log_level'),
+  setLogLevel: (level: string) => invoke<string>('set_log_level', { level }),
   openPathInShell: (path: string) => invoke<void>('open_path_in_shell', { path }),
 
   listAccounts: () => invoke<AccountSummary[]>('list_accounts'),

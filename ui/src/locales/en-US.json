@@ -192,6 +192,15 @@
 
   "logs.openDir": "Logs Folder",
   "logs.empty": "No logs yet",
+  "logs.noMatch": "No matching log entries",
+  "logs.levelAll": "All",
+  "logs.sourceAll": "All sources",
+  "logs.sourceDaemon": "Daemon",
+  "logs.sourceUi": "UI & Media",
+  "logs.searchPlaceholder": "Filter by module or message…",
+  "logs.captureLevel": "Level",
+  "logs.scrollToBottom": "Jump to bottom",
+  "logs.countSummary": "Showing {shown} / {total}",
 
   "wizard.step1": "Basics",
   "wizard.step2": "Sign In",

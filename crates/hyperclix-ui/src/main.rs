@@ -6,6 +6,7 @@ mod commands;
 mod config;
 mod daemon;
 mod keymap;
+mod logging;
 mod systemd;
 mod video_server;
 mod viewer;
@@ -13,73 +14,13 @@ mod viewer;
 use commands::UiState;
 use hyperclix_ipc::DaemonClient;
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{File, OpenOptions},
     os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
     path::PathBuf,
-    sync::{Arc, Mutex as StdMutex, atomic::AtomicBool},
-    time::{SystemTime, UNIX_EPOCH},
+    sync::{Arc, atomic::AtomicBool},
 };
 use tauri::{Emitter, Manager};
 use tokio::sync::Mutex;
-use tracing_subscriber::{EnvFilter, Layer, fmt, layer::SubscriberExt, util::SubscriberInitExt};
-
-const UI_LOG_KEEP: usize = 10;
-
-fn init_ui_logging() {
-    let filter = EnvFilter::try_from_env("HYPERCLIX_LOG")
-        .or_else(|_| EnvFilter::try_from_default_env())
-        .unwrap_or_else(|_| EnvFilter::new("info"));
-    let log_dir = config::logs_dir();
-    let file_writer = (|| -> Option<StdMutex<File>> {
-        fs::create_dir_all(&log_dir).ok()?;
-        if let Ok(entries) = fs::read_dir(&log_dir) {
-            let mut logs: Vec<_> = entries
-                .filter_map(Result::ok)
-                .filter_map(|e| {
-                    let name = e.file_name();
-                    let s = name.to_string_lossy();
-                    if !s.starts_with("ui-") || !s.ends_with(".log") {
-                        return None;
-                    }
-                    Some((e.metadata().ok()?.modified().ok()?, e.path()))
-                })
-                .collect();
-            logs.sort_by_key(|(m, _)| *m);
-            for (_, path) in logs.into_iter().rev().skip(UI_LOG_KEEP) {
-                let _ = fs::remove_file(path);
-            }
-        }
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|t| t.as_secs())
-            .unwrap_or(0);
-        let path = log_dir.join(format!("ui-{stamp}-{}.log", std::process::id()));
-        let file = OpenOptions::new()
-            .create_new(true)
-            .append(true)
-            .mode(0o600)
-            .open(path)
-            .ok()?;
-        Some(StdMutex::new(file))
-    })();
-    if let Some(writer) = file_writer {
-        let file_layer = fmt::layer()
-            .with_writer(writer)
-            .with_ansi(false)
-            .with_target(true);
-        let console_layer = fmt::layer()
-            .with_writer(std::io::stdout)
-            .with_target(false)
-            .with_filter(EnvFilter::new("warn"));
-        let _ = tracing_subscriber::registry()
-            .with(filter)
-            .with(file_layer)
-            .with(console_layer)
-            .try_init();
-    } else {
-        let _ = fmt().with_env_filter(filter).try_init();
-    }
-}
 
 fn parse_action_arg() -> Option<String> {
     std::env::args()
@@ -127,7 +68,7 @@ fn main() {
         return;
     };
 
-    init_ui_logging();
+    logging::init();
     let initial_config = config::load_config();
     let daemon_slot: Arc<Mutex<Option<DaemonClient>>> = Arc::new(Mutex::new(None));
 
@@ -136,6 +77,7 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .setup(move |app| {
             let handle = app.handle().clone();
+            logging::attach_app(handle.clone());
             let daemon_cell = daemon_slot.clone();
             let startup_cfg = initial_config.clone();
             let startup_action = requested_action.filter(|a| a != "show");
@@ -187,6 +129,9 @@ fn main() {
             commands::check_app_update,
             commands::check_environment,
             commands::get_logs_dir,
+            commands::get_recent_logs,
+            commands::get_log_level,
+            commands::set_log_level,
             commands::open_path_in_shell,
             commands::list_accounts,
             commands::account_info,

@@ -10,12 +10,14 @@ use hyperclix_core::{
     proximity::{BleDevice, NearbyOptions, NearbyScanner},
     relay::{RelayEvent, RelayMonitor},
 };
-use hyperclix_ipc::{ClipboardHistoryEntry, DAEMON_OBJECT_PATH, RelayEventDto, SessionSummary};
+use hyperclix_ipc::{
+    ClipboardHistoryEntry, DAEMON_OBJECT_PATH, LogEntryDto, RelayEventDto, SessionSummary,
+};
 use hyperclix_media::WfdBridge;
 use std::{
     collections::{BTreeMap, VecDeque},
     path::PathBuf,
-    sync::Arc,
+    sync::{Arc, Mutex as StdMutex},
     time::Duration,
 };
 use tokio::{
@@ -64,6 +66,7 @@ pub(crate) struct DaemonState {
     pub screens: BTreeMap<String, ActiveScreen>,
     pub closing_screens: BTreeMap<String, watch::Receiver<bool>>,
     pub cameras: BTreeMap<String, ActiveCamera>,
+    pub log_buffer: Arc<StdMutex<VecDeque<LogEntryDto>>>,
 }
 
 pub(crate) struct SessionResources {
@@ -130,6 +133,7 @@ impl DaemonState {
                 screens: BTreeMap::new(),
                 closing_screens: BTreeMap::new(),
                 cameras: BTreeMap::new(),
+                log_buffer: Arc::new(StdMutex::new(VecDeque::new())),
             },
             shutdown_rx,
         )
@@ -446,12 +450,11 @@ impl HyperClixDaemon {
     }
 
     pub(crate) async fn emit_phase(&self, msg: &str) {
-        if let Some(em) = self.emitter() {
-            let _ = Self::phase_changed(&em, msg).await;
-        }
+        tracing::info!(target: "phase", "{msg}");
     }
 
     pub(crate) async fn emit_error(&self, msg: &str) {
+        tracing::error!(target: "daemon", "{msg}");
         if let Some(em) = self.emitter() {
             let _ = Self::error_occurred(&em, msg).await;
         }

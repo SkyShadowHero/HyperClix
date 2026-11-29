@@ -10,6 +10,7 @@ import {
   type ClipboardHistoryEntry,
   type DeviceEndpointDto,
   type InterfaceDto,
+  type LogEntryDto,
   type PhoneAppUiDto,
   type RelayEventDto,
   type RelayStateDto,
@@ -27,7 +28,8 @@ import { AppsView } from './views/AppsView';
 import { FilesView, type TransferUiState } from './views/FilesView';
 import { ClipboardView } from './views/ClipboardView';
 import { CameraView } from './views/CameraView';
-import { LogsView, SettingsView, type LogLine } from './views/SettingsLogsView';
+import { SettingsView } from './views/SettingsLogsView';
+import { LogsView } from './views/LogsView';
 import { ViewerWindow } from './views/ViewerWindow';
 
 const DEFAULT_SESSION: SessionSummary = {
@@ -69,7 +71,7 @@ export function App() {
 }
 
 function MainApp() {
-  const { t, locale, setLanguagePref } = useI18n();
+  const { t, setLanguagePref } = useI18n();
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [debugMode, setDebugMode] = useState(false);
   const [showWizard, setShowWizard] = useState(false);
@@ -93,7 +95,8 @@ function MainApp() {
   const [activeTransferIds, setActiveTransferIds] = useState<string[]>([]);
   const [transferState, setTransferState] = useState<TransferUiState | null>(null);
   const [qrModalOpen, setQrModalOpen] = useState(false);
-  const [logs, setLogs] = useState<LogLine[]>([]);
+  const [logs, setLogs] = useState<LogEntryDto[]>([]);
+  const [logLevel, setLogLevel] = useState('info');
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [reconnectPrompt, setReconnectPrompt] = useState<string | null>(null);
   const [versionInfo, setVersionInfo] = useState<AppVersionInfo | null>(null);
@@ -107,13 +110,16 @@ function MainApp() {
   const configRef = useRef<AppConfig | null>(null);
   configRef.current = config;
 
-  const pushLog = useCallback(
-    (level: 'info' | 'error', message: string) => {
-      const time = new Date().toLocaleTimeString(locale, { hour12: false });
-      setLogs((prev) => [{ time, level, message }, ...prev].slice(0, 400));
-    },
-    [locale],
-  );
+  const pushLog = useCallback((level: 'info' | 'error', message: string) => {
+    const entry: LogEntryDto = {
+      ts_ms: Date.now(),
+      level: level === 'error' ? 'ERROR' : 'INFO',
+      source: 'ui',
+      target: 'app',
+      message,
+    };
+    setLogs((prev) => [...prev, entry].slice(-2000));
+  }, []);
 
   const notify = useCallback(
     (kind: 'info' | 'error', text: string) => {
@@ -174,15 +180,25 @@ function MainApp() {
       setLanguagePref(cfg.language || 'auto');
 
       try {
-        const [{ list }, ifaces, wifis, verInfo] = await Promise.all([
+        const [{ list }, ifaces, wifis, verInfo, recentLogs, currentLevel] = await Promise.all([
           refreshAccounts(),
           api.listInterfaces(),
           api.listWifiInterfaces(),
           api.appVersionInfo().catch(() => null),
+          api.getRecentLogs().catch(() => [] as LogEntryDto[]),
+          api.getLogLevel().catch(() => 'info'),
         ]);
         if (cancelled) return;
         if (verInfo) {
           setVersionInfo(verInfo);
+        }
+        setLogLevel(currentLevel);
+        if (recentLogs.length > 0) {
+          setLogs((prev) => {
+            const seen = new Set(recentLogs.map((e) => `${e.ts_ms}:${e.source}:${e.message}`));
+            const tail = prev.filter((e) => !seen.has(`${e.ts_ms}:${e.source}:${e.message}`));
+            return [...recentLogs, ...tail].slice(-2000);
+          });
         }
         setInterfaces(ifaces);
         setWifiInterfaces(wifis);
@@ -260,8 +276,10 @@ function MainApp() {
           // ignore
         }
       }),
-      listen<string>('daemon://phase', (e) => {
-        pushLog('info', e.payload);
+      listen<LogEntryDto[]>('log://entries', (e) => {
+        if (Array.isArray(e.payload) && e.payload.length > 0) {
+          setLogs((prev) => [...prev, ...e.payload].slice(-2000));
+        }
       }),
       listen<string>('daemon://error', (e) => {
         notify('error', e.payload);
@@ -972,7 +990,17 @@ function MainApp() {
       )}
 
       {activeTab === 'logs' && (
-        <LogsView logs={logs} onClear={() => setLogs([])} />
+        <LogsView
+          logs={logs}
+          logLevel={logLevel}
+          onChangeLogLevel={(lvl) => {
+            void api
+              .setLogLevel(lvl)
+              .then((applied) => setLogLevel(applied))
+              .catch((err) => notify('error', String(err)));
+          }}
+          onClear={() => setLogs([])}
+        />
       )}
 
       <QrLoginModal

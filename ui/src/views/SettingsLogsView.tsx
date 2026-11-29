@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { openUrl } from '@tauri-apps/plugin-opener';
-import { Copy, ExternalLink, FolderOpen, RefreshCw, RotateCcw, Trash2 } from 'lucide-react';
+import { ExternalLink, FolderOpen, RefreshCw, RotateCcw, Trash2 } from 'lucide-react';
 import {
   api,
   type AppConfig,
@@ -12,12 +12,6 @@ import {
 } from '../lib/api';
 import { WindowControls } from '../components/WindowControls';
 import { useI18n } from '../lib/i18n';
-
-export interface LogLine {
-  time: string;
-  level: 'info' | 'error';
-  message: string;
-}
 
 interface SettingsViewProps {
   config: AppConfig;
@@ -480,86 +474,6 @@ export function SettingsView({
             )}
           </div>
         </div>
-      </div>
-    </section>
-  );
-}
-
-interface LogsViewProps {
-  logs: LogLine[];
-  onClear: () => void;
-}
-
-export function LogsView({ logs, onClear }: LogsViewProps) {
-  const { t } = useI18n();
-  const handleCopy = () => {
-    const text = logs.map((l) => `${l.time} [${l.level}] ${l.message}`).join('\n');
-    void navigator.clipboard.writeText(text);
-  };
-
-  const handleOpenLogsDir = async () => {
-    const dir = await api.getLogsDir();
-    await api.openPathInShell(dir);
-  };
-
-  return (
-    <section className="ln-inset flex-1 flex flex-col min-w-0">
-      <div
-        data-tauri-drag-region
-        className="h-[42px] px-5 flex items-center justify-between shrink-0"
-        style={{ borderBottom: '1px solid var(--hc-border)' }}
-      >
-        <span className="text-[13px] font-medium tracking-[-0.015em]">{t('nav.logs')}</span>
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={handleCopy}
-            className="ln-btn-sec px-2.5 py-1 text-xs flex items-center gap-1"
-          >
-            <Copy size={11.5} />
-            <span>{t('common.copy')}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleOpenLogsDir()}
-            className="ln-btn-sec px-2.5 py-1 text-xs flex items-center gap-1"
-          >
-            <FolderOpen size={11.5} />
-            <span>{t('logs.openDir')}</span>
-          </button>
-          <button
-            type="button"
-            onClick={onClear}
-            className="ln-btn-sec px-2.5 py-1 text-xs flex items-center gap-1"
-          >
-            <Trash2 size={11.5} />
-            <span>{t('common.clear')}</span>
-          </button>
-          <WindowControls />
-        </div>
-      </div>
-
-      <div className="p-4 flex-1 overflow-y-auto font-mono text-[11.5px] leading-relaxed selectable space-y-1">
-        {logs.length === 0 ? (
-          <div className="p-6 text-center" style={{ color: 'var(--hc-text-subtle)' }}>
-            {t('logs.empty')}
-          </div>
-        ) : (
-          logs.map((line, i) => (
-            <div key={i} className="flex gap-2.5 break-all">
-              <span className="tabular shrink-0" style={{ color: 'var(--hc-text-subtle)' }}>
-                {line.time}
-              </span>
-              <span
-                style={{
-                  color: line.level === 'error' ? 'var(--hc-danger)' : 'var(--hc-text)',
-                }}
-              >
-                {line.message}
-              </span>
-            </div>
-          ))
-        )}
       </div>
     </section>
   );

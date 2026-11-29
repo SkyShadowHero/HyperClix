@@ -294,6 +294,15 @@ pub enum RelayOpenResult {
     App { package: String, name: String },
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogEntryDto {
+    pub ts_ms: u64,
+    pub level: String,
+    pub source: String,
+    pub target: String,
+    pub message: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

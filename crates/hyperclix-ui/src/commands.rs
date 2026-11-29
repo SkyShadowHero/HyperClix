@@ -1,7 +1,7 @@
 //! Typed Tauri 2 commands bridging the React frontend to `hyperclixd` and `VideoServer`.
 use crate::{
     config::{self, AppConfig},
-    daemon, keymap,
+    daemon, keymap, logging,
     systemd::{self, AutostartStatus},
     video_server::{VideoServer, ViewerBootstrap},
     viewer,
@@ -9,8 +9,8 @@ use crate::{
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use hyperclix_ipc::{
     AccountSummary, BleDeviceDto, ClipboardHistoryEntry, DaemonClient, DeviceEndpointDto,
-    EnvCheckDto, InterfaceDto, RelayOpenResult, RelayStateDto, ScreenInputDto, ScreenStreamMeta,
-    SessionSummary,
+    EnvCheckDto, InterfaceDto, LogEntryDto, RelayOpenResult, RelayStateDto, ScreenInputDto,
+    ScreenStreamMeta, SessionSummary,
 };
 use hyperclix_media::{MediaPlayer, PlaybackOptions};
 use serde::Serialize;
@@ -293,6 +293,40 @@ pub(crate) async fn check_environment(state: State<'_, UiState>) -> Result<FullE
 #[tauri::command]
 pub(crate) async fn get_logs_dir() -> String {
     config::logs_dir().display().to_string()
+}
+
+#[tauri::command]
+pub(crate) async fn get_recent_logs(state: State<'_, UiState>) -> Result<Vec<LogEntryDto>, String> {
+    let mut entries = logging::recent_entries();
+    if let Ok(client) = state.require_daemon().await
+        && let Ok(daemon_logs) = client.get_recent_logs().await
+    {
+        entries.extend(daemon_logs);
+    }
+    entries.sort_by_key(|e| e.ts_ms);
+    Ok(entries)
+}
+
+#[tauri::command]
+pub(crate) async fn get_log_level(state: State<'_, UiState>) -> Result<String, String> {
+    if let Ok(client) = state.require_daemon().await
+        && let Ok(level) = client.get_log_level().await
+    {
+        return Ok(level);
+    }
+    Ok(logging::current_level())
+}
+
+#[tauri::command]
+pub(crate) async fn set_log_level(
+    state: State<'_, UiState>,
+    level: String,
+) -> Result<String, String> {
+    let applied = logging::set_level(&level)?;
+    if let Ok(client) = state.require_daemon().await {
+        client.set_log_level(&applied).await.map_err(err_str)?;
+    }
+    Ok(applied)
 }
 
 #[tauri::command]

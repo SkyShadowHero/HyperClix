@@ -2,8 +2,8 @@
 use crate::{
     AccountSummary, BleDeviceDto, CameraStreamMeta, ClipboardHistoryEntry, DAEMON_BUS_NAME,
     DAEMON_INTERFACE, DAEMON_OBJECT_PATH, DeviceEndpointDto, EnvCheckDto, InterfaceDto,
-    PhoneAppDto, QrLoginInfo, RelayOpenResult, RelayStateDto, ScreenInputDto, ScreenStreamMeta,
-    SessionSummary,
+    LogEntryDto, PhoneAppDto, QrLoginInfo, RelayOpenResult, RelayStateDto, ScreenInputDto,
+    ScreenStreamMeta, SessionSummary,
 };
 use anyhow::{Context, Result};
 use std::os::unix::net::UnixStream;
@@ -49,6 +49,19 @@ impl DaemonClient {
 
     pub async fn shutdown(&self) -> Result<()> {
         self.call_unit("Shutdown", &()).await
+    }
+
+    pub async fn get_recent_logs(&self) -> Result<Vec<LogEntryDto>> {
+        let raw: String = self.proxy().await?.call("GetRecentLogs", &()).await?;
+        Ok(serde_json::from_str(&raw)?)
+    }
+
+    pub async fn get_log_level(&self) -> Result<String> {
+        Ok(self.proxy().await?.call("GetLogLevel", &()).await?)
+    }
+
+    pub async fn set_log_level(&self, level: &str) -> Result<String> {
+        Ok(self.proxy().await?.call("SetLogLevel", &(level,)).await?)
     }
 
     pub async fn list_accounts(&self) -> Result<Vec<AccountSummary>> {

@@ -192,6 +192,15 @@
 
   "logs.openDir": "日志目录",
   "logs.empty": "暂无日志",
+  "logs.noMatch": "没有匹配的日志",
+  "logs.levelAll": "全部",
+  "logs.sourceAll": "全部来源",
+  "logs.sourceDaemon": "后台服务",
+  "logs.sourceUi": "界面与媒体",
+  "logs.searchPlaceholder": "搜索模块名或日志内容…",
+  "logs.captureLevel": "采集等级",
+  "logs.scrollToBottom": "回到底部",
+  "logs.countSummary": "显示 {shown} / {total} 条",
 
   "wizard.step1": "基础设置",
   "wizard.step2": "扫码登录",
