@@ -1001,14 +1001,14 @@ function MainApp() {
                   type="button"
                   disabled={restartingDaemon}
                   onClick={() => void handleRestartDaemon()}
-                  className="ln-btn-pri px-2 py-0.5 text-[11px]"
+                  className="ln-btn-primary px-2.5 py-1 text-[11px]"
                 >
                   {restartingDaemon ? t('app.restartingDaemon') : t('app.restartDaemon')}
                 </button>
                 <button
                   type="button"
                   onClick={() => setMismatchDismissed(true)}
-                  className="ln-btn-sec px-1.5 py-0.5 text-[11px]"
+                  className="ln-btn-sec px-2 py-1 text-[11px]"
                 >
                   {t('common.ignore')}
                 </button>
@@ -1027,14 +1027,14 @@ function MainApp() {
                     setReconnectPrompt(null);
                     void handleReconnectLast();
                   }}
-                  className="ln-btn-pri px-2 py-0.5 text-[11px]"
+                  className="ln-btn-primary px-2.5 py-1 text-[11px]"
                 >
                   {t('common.reconnect')}
                 </button>
                 <button
                   type="button"
                   onClick={() => setReconnectPrompt(null)}
-                  className="ln-btn-sec px-1.5 py-0.5 text-[11px]"
+                  className="ln-btn-sec px-2 py-1 text-[11px]"
                 >
                   {t('common.ignore')}
                 </button>

@@ -23,7 +23,7 @@ export function EulaGate({ onAccept }: EulaGateProps) {
         style={{ borderBottom: '1px solid var(--hc-border)' }}
       >
         <div className="flex items-center gap-2 text-[13px] font-medium">
-          <ShieldAlert size={15} style={{ color: 'var(--hc-accent)' }} />
+          <ShieldAlert size={15} style={{ color: 'var(--hc-primary)' }} />
           <span>{t('eula.title')}</span>
         </div>
         <div className="flex items-center gap-2">
@@ -103,7 +103,7 @@ export function EulaGate({ onAccept }: EulaGateProps) {
                 type="button"
                 disabled={!checked}
                 onClick={() => onAccept(languagePref)}
-                className="ln-btn-pri px-4 py-1.5 text-xs disabled:opacity-40"
+                className="ln-btn-primary px-4 py-1.5 text-xs disabled:opacity-40"
               >
                 {t('eula.accept')}
               </button>
