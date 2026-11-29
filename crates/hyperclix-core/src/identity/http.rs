@@ -14,7 +14,7 @@ use std::time::Duration;
 pub(crate) fn required<'a>(v: &'a serde_json::Value, key: &str) -> Result<&'a str> {
     v[key]
         .as_str()
-        .with_context(|| format!("账号响应缺少字段 {key}"))
+        .with_context(|| format!("account response missing field {key}"))
 }
 fn random(n: usize) -> Vec<u8> {
     let mut b = vec![0; n];
@@ -90,7 +90,7 @@ pub(super) async fn account_post(
     let value: serde_json::Value = serde_json::from_slice(&clear)?;
     ensure!(
         value["code"].as_i64() == Some(0),
-        "账号请求失败，code={}",
+        "account request failed, code={}",
         value["code"]
     );
     Ok(value["result"].clone())
@@ -110,7 +110,7 @@ pub(super) async fn json_response(response: reqwest::Response) -> Result<serde_j
 // OAuth callback and polling URLs contain short-lived secrets. Remove the URL
 // before converting to the user-visible error chain.
 pub(super) fn http_error(error: reqwest::Error) -> anyhow::Error {
-    anyhow::anyhow!("小米账号 HTTP 请求失败：{}", error.without_url())
+    anyhow::anyhow!("Xiaomi account HTTP request failed: {}", error.without_url())
 }
 
 // A generic SSO cookie must not replace the service-specific STS token.

@@ -55,7 +55,7 @@ impl UpgradeOffer {
         let medium = match config.medium() {
             32 => UpgradeMedium::P2p,
             0x80 | 0x100 => UpgradeMedium::Lan,
-            other => anyhow::bail!("手机返回了不支持的升级介质 medium={other}"),
+            other => anyhow::bail!("phone returned unsupported upgrade medium={other}"),
         };
         let (wifi, kcp) = if medium.is_p2p() {
             let wifi = config.wifi.unwrap_or_default();
@@ -64,11 +64,11 @@ impl UpgradeOffer {
         } else {
             (None, config.lan_kcp.unwrap_or_default())
         };
-        let kcp_ip: Ipv4Addr = kcp.ip().parse().context("手机未返回有效 KCP IPv4")?;
-        let kcp_port: u16 = kcp.port().try_into().context("KCP 端口无效")?;
+        let kcp_ip: Ipv4Addr = kcp.ip().parse().context("phone returned invalid KCP IPv4")?;
+        let kcp_port: u16 = kcp.port().try_into().context("invalid KCP port")?;
         ensure!(
             !kcp_ip.is_unspecified() && kcp_port != 0,
-            "手机未返回 KCP 端点"
+            "phone did not return KCP endpoint"
         );
         let role_pair = if medium.is_p2p()
             && let Some(roles) = &available.roles
@@ -78,7 +78,7 @@ impl UpgradeOffer {
                 .first()
                 .map(|entry| entry.role_pair_type())
                 .unwrap_or(0);
-            ensure!(value != 0, "手机未返回 P2P 角色对类型");
+            ensure!(value != 0, "phone did not return P2P role pair type");
             Some(value as u32)
         } else {
             None
@@ -88,14 +88,14 @@ impl UpgradeOffer {
             let password = wifi.password.unwrap_or_default();
             ensure!(
                 !ssid.is_empty() && !password.is_empty(),
-                "手机未返回 P2P 入组凭据"
+                "phone did not return P2P join credentials"
             );
             let client_ip = match wifi.client_ip.unwrap_or_default() {
                 value if value.is_empty() => None,
-                value => Some(value.parse().context("手机返回的静态客户端 IPv4 无效")?),
+                value => Some(value.parse().context("phone returned invalid static client IPv4")?),
             };
             let server_mac = wifi.server_mac.unwrap_or_default();
-            ensure!(!server_mac.is_empty(), "手机认证配置缺少 P2P server MAC");
+            ensure!(!server_mac.is_empty(), "phone auth config missing P2P server MAC");
             (
                 ssid,
                 password,

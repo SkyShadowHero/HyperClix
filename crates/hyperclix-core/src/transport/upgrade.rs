@@ -213,12 +213,12 @@ impl UpgradeClient {
             .to_owned();
         ensure!(
             is_valid_iface_name(&station),
-            "无线网卡名称不合法：{station:?}"
+            "invalid wireless interface name: {station:?}"
         );
         let phy_path = format!("/sys/class/net/{station}/phy80211");
         ensure!(
             tokio::fs::try_exists(&phy_path).await.unwrap_or(false),
-            "无线网卡 {station} 不存在或不是 802.11 无线设备"
+            "wireless interface {station} does not exist or is not an 802.11 device"
         );
         let address = p2p_device_address(&station).await?;
         tracing::info!(
@@ -254,7 +254,7 @@ impl UpgradeClient {
             let local_ip = crate::discovery::interfaces()?
                 .into_iter()
                 .find(|item| item.name == self.station)
-                .with_context(|| format!("没有找到 {} 的局域网 IPv4", self.station))?
+                .with_context(|| format!("no LAN IPv4 found for {}", self.station))?
                 .address;
             tracing::info!(
                 "[direct] link=lan authenticated LAN upgrade: local={} endpoint={}",
@@ -265,7 +265,7 @@ impl UpgradeClient {
         }
         ensure!(
             group.role == P2pRole::GroupClient,
-            "手机选择的 p2p_role_pair 需要电脑建组（GO），当前仅支持电脑作为 GC 入组"
+            "phone selected p2p_role_pair requiring PC as GO, but only PC as GC is currently supported"
         );
         tracing::info!(
             "[direct] link=direct joining phone P2P GO on concurrent VIF: station={} channel={} server_mac={} static_ip={:?}",
@@ -320,13 +320,13 @@ impl UpgradeClient {
             .kill_on_drop(true);
         let mut child = command.spawn().with_context(|| {
             if is_root {
-                format!("启动 P2P 并发入组辅助进程 {}", helper.display())
+                format!("spawn P2P concurrent join helper {}", helper.display())
             } else {
-                format!("通过 pkexec 启动 P2P 并发入组辅助进程 {}", helper.display())
+                format!("spawn P2P concurrent join helper via pkexec {}", helper.display())
             }
         })?;
-        let mut stdin = child.stdin.take().context("无法打开辅助进程 stdin")?;
-        let stdout = child.stdout.take().context("无法打开辅助进程 stdout")?;
+        let mut stdin = child.stdin.take().context("failed to open helper stdin")?;
+        let stdout = child.stdout.take().context("failed to open helper stdout")?;
         let mut stderr = child.stderr.take();
 
         let req = HelperRequest {
@@ -341,7 +341,7 @@ impl UpgradeClient {
         stdin
             .write_all(payload.as_bytes())
             .await
-            .context("发送 P2P 入组参数给辅助进程")?;
+            .context("send P2P join parameters to helper")?;
         stdin.flush().await?;
 
         let mut reader = BufReader::new(stdout);
@@ -351,8 +351,8 @@ impl UpgradeClient {
             reader.read_line(&mut line),
         )
         .await
-        .context("等待 P2P 并发入组辅助进程响应超时")?
-        .context("读取 P2P 并发入组辅助进程响应失败")?;
+        .context("timed out waiting for P2P concurrent join helper response")?
+        .context("failed to read P2P concurrent join helper response")?;
         if read == 0 {
             let mut err_text = String::new();
             if let Some(ref mut err) = stderr {
@@ -361,22 +361,22 @@ impl UpgradeClient {
             let status = child.wait().await.ok();
             let detail = err_text.trim();
             if detail.is_empty() {
-                bail!("P2P 并发入组辅助进程已退出（{status:?}，可能已取消授权）");
+                bail!("P2P concurrent join helper exited ({status:?}, authorization may have been cancelled)");
             }
-            bail!("P2P 并发入组辅助进程失败：{detail}");
+            bail!("P2P concurrent join helper failed: {detail}");
         }
         let resp: HelperResponse =
-            serde_json::from_str(&line).context("解析 P2P 并发入组辅助进程响应失败")?;
+            serde_json::from_str(&line).context("failed to parse P2P concurrent join helper response")?;
         if !resp.ok {
             let _ = child.wait().await;
             bail!(
                 "{}",
                 resp.error
-                    .unwrap_or_else(|| "P2P 并发入组失败（未知错误）".into())
+                    .unwrap_or_else(|| "P2P concurrent join failed (unknown error)".into())
             );
         }
-        let interface = resp.interface.context("辅助进程未返回虚拟接口名")?;
-        let local_ip = resp.local_ip.context("辅助进程未返回 P2P IPv4")?;
+        let interface = resp.interface.context("helper did not return virtual interface name")?;
+        let local_ip = resp.local_ip.context("helper did not return P2P IPv4")?;
         tracing::info!(
             "[direct] link=direct concurrent P2P GC ready: vif={interface} local_ip={local_ip} endpoint={}",
             group.endpoint
@@ -404,7 +404,7 @@ impl UpgradeClient {
                 // 2 gc-sta:go-ap and 6 sta:go-ap put this side in the GO role.
                 Some(2 | 6) => P2pRole::GroupOwner,
                 Some(other) => {
-                    bail!("手机选择了当前不支持的 P2P 角色对 {other}")
+                    bail!("phone selected unsupported P2P role pair {other}")
                 }
                 // Older phones omit field 5 and expect the historical GC role.
                 None => P2pRole::GroupClient,
@@ -486,7 +486,7 @@ async fn try_join_via_daemon(
                 local_ip,
             ),
             Err(err) => DaemonJoinOutcome::Error(anyhow::anyhow!(
-                "hyperclix-p2pd 返回了无效 IPv4 `{local_ip_str}`: {err}"
+                "hyperclix-p2pd returned invalid IPv4 `{local_ip_str}`: {err}"
             )),
         },
         Err(zbus::Error::MethodError(name, detail, _))
@@ -505,7 +505,7 @@ async fn try_join_via_daemon(
                 detail.as_deref().unwrap_or("")
             ))
         }
-        Err(err) => DaemonJoinOutcome::Error(anyhow::anyhow!("hyperclix-p2pd 入组失败：{err}")),
+        Err(err) => DaemonJoinOutcome::Error(anyhow::anyhow!("hyperclix-p2pd join failed: {err}")),
     }
 }
 
@@ -542,7 +542,7 @@ async fn p2p_device_address(station: &str) -> Result<String> {
             }
         }
     }
-    anyhow::bail!("无法从 sysfs 读取无线网卡 {station} 的 MAC 地址")
+    anyhow::bail!("failed to read MAC address of wireless interface {station} from sysfs")
 }
 
 fn is_valid_iface_name(name: &str) -> bool {

@@ -42,7 +42,7 @@ impl CameraAssociation {
     ) -> Result<CameraHardware> {
         ensure!(
             !self.active.swap(true, std::sync::atomic::Ordering::AcqRel),
-            "手机相机预览已经打开"
+            "phone camera preview is already open"
         );
         let guard = ActiveGuard(self);
         let hardware = self.acquire_inner(session, options).await?;
@@ -220,7 +220,7 @@ async fn bind(
     );
     metadata_exchange(channel, rx, &packet, 6, timeout)
         .await
-        .with_context(|| format!("绑定手机相机硬件 {}", info.id()))?;
+        .with_context(|| format!("failed to bind phone camera hardware {}", info.id()))?;
     tracing::info!("[camera] hardware association ready id={}", info.id());
     Ok(())
 }
@@ -236,7 +236,7 @@ pub(super) async fn reassociate(hardware: &CameraHardware, timeout: Duration) ->
         timeout,
     )
     .await
-    .context("重新绑定手机相机硬件")
+    .context("failed to rebind phone camera hardware")
     .map(|_| ())
 }
 

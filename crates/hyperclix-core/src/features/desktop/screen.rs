@@ -48,7 +48,7 @@ pub(super) struct ScreenRegistration {
 impl ScreenRegistration {
     fn acquire(registry: Arc<ScreenRegistry>, key: ScreenKey) -> Result<Self> {
         if !registry.active.lock().unwrap().insert(key.clone()) {
-            bail!("该应用或桌面投屏已开启，请先关闭现有窗口");
+            bail!("this app or desktop mirror is already open; close the existing window first");
         }
         Ok(Self {
             registry,
@@ -107,13 +107,13 @@ impl Screen {
 
     pub async fn open_app(session: &Session, package: &str, options: AppOptions) -> Result<Self> {
         if package.is_empty() {
-            bail!("App 包名不能为空");
+            bail!("app package name cannot be empty");
         }
         if options.width.is_some() != options.height.is_some() {
-            bail!("自定义分辨率时请同时填写宽和高，或全部留空以跟随手机分辨率");
+            bail!("specify both width and height for a custom resolution, or leave both empty to follow phone resolution");
         }
         if options.width == Some(0) || options.height == Some(0) || options.density == Some(0) {
-            bail!("自定义 App 尺寸和 density 必须大于 0（留空则跟随手机默认）");
+            bail!("custom app dimensions and density must be greater than 0 (leave empty to use phone defaults)");
         }
         Self::open(session, Some(package.to_owned()), options, false).await
     }
@@ -198,7 +198,7 @@ impl Screen {
                         };
                         let frames = match decoder.feed(&bytes) {
                             Ok(frames) => frames,
-                            Err(error) => { let _ = events.send(ScreenEvent::Error(format!("屏幕报文：{error:#}"))); break; }
+                            Err(error) => { let _ = events.send(ScreenEvent::Error(format!("screen frame error: {error:#}"))); break; }
                         };
                         for frame in frames {
                             if frame.message_type != TYPE_SCREEN {
@@ -209,7 +209,7 @@ impl Screen {
                                     Ok(Some(event)) => { let _ = events.send(event); continue; }
                                     Ok(None) => {}
                                     Err(error) => {
-                                        let _ = events.send(ScreenEvent::Error(format!("音量/焦点报文：{error:#}")));
+                                        let _ = events.send(ScreenEvent::Error(format!("audio/focus frame error: {error:#}")));
                                         continue;
                                     }
                                 }
@@ -232,7 +232,7 @@ impl Screen {
                             let update = match ScreenUpdate::decode(frame.payload.as_slice()) {
                                 Ok(update) => update,
                                 Err(error) => {
-                                    let _ = events.send(ScreenEvent::Error(format!("屏幕配置：{error:#}")));
+                                    let _ = events.send(ScreenEvent::Error(format!("screen configuration error: {error:#}")));
                                     continue;
                                 }
                             };
@@ -306,12 +306,12 @@ impl Screen {
                             if config.configuration == 1 {
                                 let ack = screen_ack(config.session_id, screen_id);
                                 if let Err(error) = channel.send(&ack).await {
-                                    let _ = events.send(ScreenEvent::Error(format!("尺寸 ACK：{error:#}")));
+                                    let _ = events.send(ScreenEvent::Error(format!("screen size ACK failed: {error:#}")));
                                 }
                             }
                             config_tx.send_replace(config.clone());
                             if config.configuration == 3 {
-                                let _ = events.send(ScreenEvent::Closed("手机已结束屏幕".into()));
+                                let _ = events.send(ScreenEvent::Closed("phone ended screen".into()));
                             } else {
                                 let _ = events.send(ScreenEvent::ConfigurationChanged(config));
                             }
@@ -370,24 +370,24 @@ impl Screen {
                 {
                     let config = ready.borrow();
                     match config.configuration {
-                        3 => bail!("手机已结束屏幕"),
+                        3 => bail!("phone ended screen"),
                         7 if config.support_max != 0 => {
-                            bail!("手机投屏窗口数已达上限（最多 {} 个）", config.support_max)
+                            bail!("phone screen mirror limit reached (max {})", config.support_max)
                         }
-                        7 => bail!("手机投屏窗口数已达上限"),
+                        7 => bail!("phone screen mirror limit reached"),
                         _ if config.port != 0 => return Ok(()),
                         _ => {}
                     }
                 }
-                ready.changed().await.context("屏幕配置通道已关闭")?;
+                ready.changed().await.context("screen configuration channel closed")?;
             }
         })
         .await
         .with_context(|| {
             if is_app {
-                "等待手机创建应用屏幕超时（请确认手机已安装该应用）"
+                "timed out waiting for phone to create app screen (verify the app is installed on the phone)"
             } else {
-                "等待手机创建屏幕超时"
+                "timed out waiting for phone to create screen"
             }
         })
         .and_then(|r| r);
@@ -505,11 +505,11 @@ impl Screen {
                     configuration
                         .changed()
                         .await
-                        .context("等待手机关闭屏幕时配置通道已断开")?;
+                        .context("configuration channel closed while waiting for phone to close screen")?;
                 }
             })
             .await
-            .context("等待手机关闭屏幕超时")
+            .context("timed out waiting for phone to close screen")
             .and_then(|result| result)
         } else {
             Ok(())
@@ -551,7 +551,7 @@ impl Screen {
         let _ = self
             .inner
             .events
-            .send(ScreenEvent::Closed("屏幕已关闭".into()));
+            .send(ScreenEvent::Closed("screen closed".into()));
         send.and(hidden).and(close)
     }
 }

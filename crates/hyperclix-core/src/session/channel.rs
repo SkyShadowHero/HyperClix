@@ -79,14 +79,14 @@ impl Channel {
                     .lease
                     .as_ref()
                     .is_some_and(|lease| lease.released.load(Ordering::Acquire)),
-            "SDK通道已关闭"
+            "SDK channel is closed"
         );
         let (reply, wait) = oneshot::channel();
         self.inner
             .commands
             .send(MediaCommand::Send(data.to_vec(), reply))
             .await
-            .context("SDK通道已关闭")?;
+            .context("SDK channel is closed")?;
         wait.await?
     }
     pub async fn close(&self) -> Result<()> {
@@ -132,7 +132,7 @@ impl Channel {
                 .control
                 .send(Command::CloseChannel(self.id(), true, reply))
                 .await
-                .context("SDK通道已关闭")?;
+                .context("SDK channel is closed")?;
             wait.await??;
         }
         Ok(())

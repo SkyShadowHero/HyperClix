@@ -189,7 +189,7 @@ impl AuthFrame {
 
     pub fn decode(data: &[u8]) -> Result<Self> {
         let outer = pb::AuthEnvelope::decode(data)?;
-        ensure!(outer.subkind() != 1, "对端拒绝账号认证");
+        ensure!(outer.subkind() != 1, "peer rejected account authentication");
         match (outer.family(), outer.subkind()) {
             (2, 4) => {
                 let msg = outer.pair.unwrap_or_default();
@@ -220,7 +220,7 @@ impl AuthFrame {
                             .encrypted_proof
                             .unwrap_or_default(),
                     },
-                    kind => anyhow::bail!("未知账号认证消息类型 {kind}"),
+                    kind => anyhow::bail!("unknown account auth message kind {kind}"),
                 })
             }
             (4, 5) => {
@@ -255,10 +255,10 @@ impl AuthFrame {
                             .encrypted_proof
                             .unwrap_or_default(),
                     },
-                    kind => anyhow::bail!("未知账号认证消息类型 {kind}"),
+                    kind => anyhow::bail!("unknown account auth message kind {kind}"),
                 })
             }
-            _ => anyhow::bail!("账号认证消息类型错误"),
+            _ => anyhow::bail!("unexpected account auth message kind"),
         }
     }
 }

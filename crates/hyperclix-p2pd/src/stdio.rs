@@ -39,7 +39,7 @@ pub(crate) async fn run() {
                 ok: false,
                 interface: None,
                 local_ip: None,
-                error: Some(format!("打开 rtnetlink 失败：{error}")),
+                error: Some(format!("failed to open rtnetlink: {error}")),
             });
             std::process::exit(1);
         }
@@ -73,10 +73,10 @@ async fn run_session(nl: &rtnetlink::Handle) -> Result<()> {
     let n = stdin
         .read_line(&mut line)
         .await
-        .context("读取 P2P 辅助进程入组请求")?;
-    ensure!(n > 0, "未收到 P2P 入组请求");
+        .context("failed to read P2P helper join request")?;
+    ensure!(n > 0, "no P2P join request received");
     let request: StdioRequest =
-        serde_json::from_str(&line).context("解析 P2P 入组请求 JSON 失败")?;
+        serde_json::from_str(&line).context("failed to parse P2P join request JSON")?;
     validate_params(&request.station, &request.ssid, &request.password)?;
 
     let mut sigterm =

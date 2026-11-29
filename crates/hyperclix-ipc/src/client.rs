@@ -19,7 +19,7 @@ impl DaemonClient {
     pub async fn connect() -> Result<Self> {
         let connection = Connection::session()
             .await
-            .context("连接 Session D-Bus 失败")?;
+            .context("failed to connect to Session D-Bus")?;
         Ok(Self { connection })
     }
 
@@ -31,7 +31,7 @@ impl DaemonClient {
             DAEMON_INTERFACE,
         )
         .await
-        .context("创建 hyperclixd D-Bus 代理失败")
+        .context("failed to create hyperclixd D-Bus proxy")
     }
 
     async fn call_unit<B: serde::Serialize + zbus::zvariant::DynamicType>(

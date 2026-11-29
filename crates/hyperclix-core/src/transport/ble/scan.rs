@@ -230,7 +230,7 @@ impl NearbyScanner {
                     )
                 })
             })
-            .context("没有已开启的 BlueZ 蓝牙适配器")?;
+            .context("no powered BlueZ Bluetooth adapter found")?;
         let rule = MatchRule::builder()
             .msg_type(Type::Signal)
             .sender(BLUEZ)?
@@ -519,7 +519,7 @@ fn snapshot(
             let name = resolve_ble_device_name(
                 advertisement.name.as_deref(),
                 prop_string(properties, "Name").as_deref(),
-                "小米设备",
+                "Xiaomi Device",
             );
             let paired = properties
                 .get("Paired")
@@ -587,7 +587,7 @@ fn lookup_bluez_device_in_objects(
         .find_map(|(path, (addr, addr_type, powered))| {
             powered.then(|| (path.clone(), addr.clone(), addr_type.clone()))
         })
-        .context("没有已开启的 BlueZ 蓝牙适配器")?;
+        .context("no powered BlueZ Bluetooth adapter found")?;
     let adapter_prefix = format!("{adapter_path}/");
     let target = address.trim();
     let mut fallback: Option<(bool, BleDevice)> = None;

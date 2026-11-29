@@ -44,14 +44,14 @@ impl PhysicalActor {
         let existing_physical = self
             .connections
             .get(&full)
-            .context("Logical 连接不存在")?
+            .context("Logical connection not found")?
             .physical;
         ensure!(
             existing_physical == physical_id || candidate,
-            "Logical到达错误的 Physical"
+            "Logical arrived on wrong Physical"
         );
         if candidate && self.upgrade.as_ref().is_some_and(|u| u.reply.is_closed()) {
-            self.fail_upgrade(full, "链路升级已取消".into());
+            self.fail_upgrade(full, "link upgrade cancelled".into());
             return Ok(());
         }
         let mut connection = self.connections.remove(&full).unwrap();
@@ -115,13 +115,13 @@ impl PhysicalActor {
         }
         if envelope.encrypted {
             self.phase(&format!(
-                "未知入站 Logical：full={full} physical={physical_id} encrypted=true"
+                "unknown inbound Logical: full={full} physical={physical_id} encrypted=true"
             ));
             return Ok(InboundConnection::Ignore);
         }
         let body = LogicalBody::decode_inner(&envelope.body)?;
         self.phase(&format!(
-            "未知入站 Logical：full={full} physical={physical_id} kind={}",
+            "unknown inbound Logical: full={full} physical={physical_id} kind={}",
             body.kind()
         ));
         let LogicalBody::Sync(sync) = body else {
@@ -134,12 +134,12 @@ impl PhysicalActor {
         let sync_cache = sync.cache.unwrap_or_default();
         let cached = if key_index != 0 {
             self.phase(&format!(
-                "入站 Logical请求旧密钥复用：full={full} key_index={key_index}；本机无该缓存，回退完整认证",
+                "inbound Logical requested key reuse: full={full} key_index={key_index}; no local cache, falling back to full auth",
             ));
             None
         } else if !sync_cache.is_empty() {
             let kind = LogicalBody::decode_kind(&sync_cache)?;
-            self.phase(&format!("入站 QuickConnect cache：full={full} kind={kind}"));
+            self.phase(&format!("inbound QuickConnect cache: full={full} kind={kind}"));
             Some(kind)
         } else {
             None
@@ -152,7 +152,7 @@ impl PhysicalActor {
         }
         let local = (128u8..=255)
             .find(|id| !self.connections.values().any(|c| c.local == *id))
-            .context("入站逻辑通道数量已满")?;
+            .context("inbound logical channel limit reached")?;
         let auth = Auth::server(
             self.session.account(),
             self.peer_type,
@@ -204,7 +204,7 @@ impl PhysicalActor {
             return Ok(InboundConnection::Ignore);
         }
         self.phase(&format!(
-            "入站 QuickConnect Logical：full={full} auth_bytes={}",
+            "inbound QuickConnect Logical: full={full} auth_bytes={}",
             sync_cache.len()
         ));
         Ok(InboundConnection::Quick(sync_cache))
@@ -222,14 +222,14 @@ impl PhysicalActor {
     ) -> Result<()> {
         ensure!(
             encrypted && connection.auth.complete(),
-            "拒绝未认证的链路升级请求"
+            "rejected unauthenticated link upgrade request"
         );
         let frame = body
             .upgrade_frame()
-            .context("候选 Physical 缺少已认证 Introduction ACK")?;
+            .context("candidate Physical missing authenticated Introduction ACK")?;
         ensure!(
             upgrade::is_client_introduction_ack(frame)?,
-            "候选 Physical 未返回 Introduction ACK"
+            "candidate Physical did not return Introduction ACK"
         );
         self.upgrade_event(
             full,
@@ -265,7 +265,7 @@ impl PhysicalActor {
             self.secondary_route = Some((local, peer));
             self.session.set_link_route(local, peer);
             self.phase(&format!(
-                "链路 Introduction 已认证 full={full} local={} remote={}；新业务通道使用 {kind}",
+                "link Introduction authenticated full={full} local={} remote={}; new service channels will use {kind}",
                 connection.local, connection.remote
             ));
             if connection.service == NETWORKING || !connection.outgoing {
@@ -322,7 +322,7 @@ impl PhysicalActor {
                 request,
                 upgrade_query,
             } if !connection.outgoing => {
-                ensure!(encrypted, "拒绝未认证的业务请求");
+                ensure!(encrypted, "rejected unauthenticated service request");
                 return self
                     .respond_request(connection, request, upgrade_query)
                     .await;
@@ -343,7 +343,7 @@ impl PhysicalActor {
             LogicalBody::Upgrade(frame) => {
                 ensure!(
                     encrypted && connection.auth.complete(),
-                    "拒绝未认证的链路升级请求"
+                    "rejected unauthenticated link upgrade request"
                 );
                 self.upgrade_event(
                     full,
@@ -380,10 +380,10 @@ impl PhysicalActor {
                         .account()
                         .load_peer_public_key(&self.peer_short, self.peer_type)?;
                     let key = cached.context(
-                        "入站证书认证缺少已验证的手机证书缓存；请先主动连接完成同账号认证",
+                        "inbound certificate auth missing verified phone certificate cache; initiate an outbound connection first to complete same-account auth",
                     )?;
                     self.phase(&format!(
-                        "入站证书认证：已加载并验证手机公钥缓存 full={full} service={}",
+                        "inbound certificate auth: loaded and verified cached phone public key full={full} service={}",
                         connection.service
                     ));
                     self.cached_peer = Some(key.clone());
@@ -437,9 +437,9 @@ impl PhysicalActor {
             .take_private_data()
             .or_else(|| connection.quick_request.take())
         {
-            let body = LogicalBody::decode_inner(&request).context("解析已认证的内嵌 Logical")?;
+            let body = LogicalBody::decode_inner(&request).context("parse authenticated embedded Logical")?;
             self.phase(&format!(
-                "入站认证携带 Logical：full={full} kind={} bytes={}",
+                "inbound auth carried Logical: full={full} kind={} bytes={}",
                 body.kind(),
                 request.len()
             ));
@@ -454,7 +454,7 @@ impl PhysicalActor {
                 return Ok(false);
             }
             self.phase(&format!(
-                "入站 QuickConnect 已认证：full={full} service={}",
+                "inbound QuickConnect authenticated: full={full} service={}",
                 connection.service
             ));
         }
@@ -490,17 +490,17 @@ impl PhysicalActor {
         if status != 0 {
             if let Some(reply) = connection.reply.take() {
                 let _ = reply.send(Err(anyhow::anyhow!(
-                    "手机拒绝业务 {}：{status}",
+                    "phone rejected service {}: {status}",
                     connection.service,
                 )));
             }
             if connection.upgrade.is_client() {
                 connection.upgrade = UpgradeState::None;
-                self.fail_upgrade(full, format!("手机拒绝升级业务：{status}"));
+                self.fail_upgrade(full, format!("phone rejected upgrade service: {status}"));
                 return Ok(false);
             }
             if connection.service == NETWORKING {
-                anyhow::bail!("手机拒绝Networking：{status}");
+                anyhow::bail!("phone rejected Networking: {status}");
             }
             return Ok(false);
         }
@@ -509,7 +509,7 @@ impl PhysicalActor {
             if let Some(frame) = upgrade {
                 ensure!(
                     encrypted && connection.auth.complete(),
-                    "拒绝未认证的链路升级响应"
+                    "rejected unauthenticated link upgrade response"
                 );
                 self.upgrade_event(
                     full,
@@ -520,13 +520,13 @@ impl PhysicalActor {
                 );
             }
             self.phase(&format!(
-                "升级 Logical 服务已接受，等待次级链路附着 full={full}"
+                "upgrade Logical service accepted, awaiting secondary link attachment full={full}"
             ));
             return Ok(true);
         }
         self.send_inner(connection, &LogicalBody::ack_ok(), true)?;
         if connection.service == NETWORKING {
-            self.phase("Networking 设备和服务同步");
+            self.phase("Networking device and service sync");
             let sync = encode_networking_sync(1, &self.own_device);
             self.queue_on(
                 connection.physical,
@@ -567,15 +567,15 @@ impl PhysicalActor {
         if connection.upgrade.is_client() {
             ensure!(
                 encrypted && connection.auth.complete(),
-                "拒绝未认证的链路升级应答"
+                "rejected unauthenticated link upgrade ACK"
             );
             if status != 0 {
                 tracing::warn!(
                     target: "session",
-                    "[session] 升级客户端收到拒绝 RESPONSE_ACK full={full} status={status}"
+                    "[session] upgrade client received rejected RESPONSE_ACK full={full} status={status}"
                 );
                 connection.upgrade = UpgradeState::None;
-                self.fail_upgrade(full, format!("手机拒绝链路升级：{status}"));
+                self.fail_upgrade(full, format!("phone rejected link upgrade: {status}"));
                 return Ok(false);
             }
             if let Some(frame) = upgrade {
@@ -594,7 +594,7 @@ impl PhysicalActor {
             connection.outgoing && connection.phase == 2 && connection.channel.is_none();
         connection.phase = 3;
         if connection.service == NETWORKING && !connection.outgoing {
-            self.phase("入站 Networking 设备和服务同步");
+            self.phase("inbound Networking device and service sync");
             let sync = encode_networking_sync(1, &self.own_device);
             self.queue_on(
                 connection.physical,
@@ -609,7 +609,7 @@ impl PhysicalActor {
             // Some peers confirm a service channel with a logical Ack instead of a
             // separate ServiceResponse; start the SDK port exchange here as well so
             // channel setup completes cleanly.
-            self.phase(&format!("手机已确认业务 {}，开始 SDK", connection.service));
+            self.phase(&format!("phone confirmed service {}, starting SDK", connection.service));
             self.start_sdk(connection)?;
         }
         Ok(true)
@@ -624,13 +624,13 @@ impl PhysicalActor {
             self.reelect_network_full();
         }
         if connection.upgrade != UpgradeState::None {
-            self.fail_upgrade(full, "手机关闭升级 Logical".into());
+            self.fail_upgrade(full, "phone closed upgrade Logical".into());
         }
         if let Some(reply) = connection.reply.take() {
-            let _ = reply.send(Err(anyhow::anyhow!("手机关闭业务通道")));
+            let _ = reply.send(Err(anyhow::anyhow!("phone closed service channel")));
         }
         if let Some(channel) = &connection.channel {
-            channel.notify_closed("手机关闭业务通道".into());
+            channel.notify_closed("phone closed service channel".into());
             let _ = channel.inner.commands.send(MediaCommand::Stop).await;
         }
         Ok(false)

@@ -121,8 +121,8 @@ impl RelayMonitor {
 
     /// Open the current application in a standalone Mirror app window.
     pub async fn open_app(&self, options: AppOptions) -> Result<Screen> {
-        let app = self.state().app.context("手机当前没有可接力的应用")?;
-        ensure!(!app.package.is_empty(), "应用接力的包名为空，无法打开 App");
+        let app = self.state().app.context("no relayable app currently available on phone")?;
+        ensure!(!app.package.is_empty(), "relay app package name is empty");
         tracing::info!(
             "[relay] open app package={} name={} kind={:?}",
             app.package,
@@ -157,7 +157,7 @@ impl RelayMonitor {
                 session_id,
                 ..
             } => {
-                ensure!(!url.is_empty(), "接力 WPS 消息没有下载地址");
+                ensure!(!url.is_empty(), "relayed WPS message has no download URL");
                 let file = download_office(&url, &path, office_type, size, session_id).await?;
                 open_external(&file.to_string_lossy())?;
                 tracing::info!("[relay] opened office file={}", file.display());
@@ -270,7 +270,7 @@ async fn read_loop(
                     "[relay] cast channel id={} event stream ended",
                     channel.id()
                 );
-                break "CAST 事件流已结束".into();
+                break "CAST event stream ended".into();
             }
         };
         let frames = match decoder.feed(&bytes) {
@@ -280,7 +280,7 @@ async fn read_loop(
                     "[relay] cast channel id={} framing failed: {error:#}",
                     channel.id()
                 );
-                let reason = format!("接力报文分帧失败：{error:#}");
+                let reason = format!("relay packet framing failed: {error:#}");
                 runtime.emit(RelayEvent::Error(reason.clone()));
                 break reason;
             }
@@ -368,7 +368,7 @@ async fn read_loop(
                             frame.payload.len()
                         );
                         runtime.emit(RelayEvent::Error(format!(
-                            "应用接力消息解析失败：{error:#}"
+                            "failed to decode app relay message: {error:#}"
                         )));
                     }
                 },
@@ -400,7 +400,7 @@ async fn read_loop(
                             frame.payload.len()
                         );
                         runtime.emit(RelayEvent::Error(format!(
-                            "浏览器接力消息解析失败：{error:#}"
+                            "failed to decode browser relay message: {error:#}"
                         )));
                     }
                 },
@@ -439,7 +439,7 @@ async fn read_loop(
                             frame.payload.len()
                         );
                         runtime.emit(RelayEvent::Error(format!(
-                            "WPS 接力消息解析失败：{error:#}"
+                            "failed to decode WPS relay message: {error:#}"
                         )));
                     }
                 },
@@ -469,7 +469,7 @@ async fn read_loop(
                             frame.payload.len()
                         );
                         runtime.emit(RelayEvent::Error(format!(
-                            "应用 Intent 接力消息解析失败：{error:#}"
+                            "failed to decode app intent relay message: {error:#}"
                         )));
                     }
                 },
@@ -647,7 +647,7 @@ async fn apply_content(
         Err(error) => {
             tracing::warn!("[relay] ack session={session_id} failed: {error:#}");
             runtime.emit(RelayEvent::Error(format!(
-                "应用接力确认发送失败：{error:#}"
+                "failed to send app relay acknowledgment: {error:#}"
             )));
         }
     }
@@ -658,7 +658,7 @@ fn is_network_url(value: &str) -> bool {
 }
 
 fn open_external(target: &str) -> Result<()> {
-    ensure!(!target.is_empty(), "打开目标为空");
+    ensure!(!target.is_empty(), "open target is empty");
     let mut command = Command::new("xdg-open");
     command
         .arg(target)
@@ -667,7 +667,7 @@ fn open_external(target: &str) -> Result<()> {
         .stderr(Stdio::null());
     let mut child = command
         .spawn()
-        .with_context(|| format!("启动 xdg-open 失败：{target}"))?;
+        .with_context(|| format!("failed to spawn xdg-open: {target}"))?;
     tracing::info!("[relay] xdg-open pid={} target={target}", child.id());
     std::thread::spawn(move || {
         let _ = child.wait();
@@ -684,12 +684,12 @@ async fn download_office(
 ) -> Result<PathBuf> {
     ensure!(
         url.starts_with("http://") || url.starts_with("https://"),
-        "不支持的 WPS 下载地址：{url}"
+        "unsupported WPS download URL: {url}"
     );
     let directory = paths::cache_dir().join("relay");
     tokio::fs::create_dir_all(&directory)
         .await
-        .with_context(|| format!("创建接力缓存目录失败：{}", directory.display()))?;
+        .with_context(|| format!("failed to create relay cache directory: {}", directory.display()))?;
     let file_name = office_file_name(download_path, office_type, session_id);
     let target = directory.join(&file_name);
     tracing::info!(
@@ -700,40 +700,40 @@ async fn download_office(
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(120))
         .build()
-        .context("创建 WPS 下载客户端失败")?;
+        .context("failed to build WPS download client")?;
     let mut response = client
         .get(url)
         .send()
         .await
-        .with_context(|| format!("下载 WPS 文件失败：{url}"))?;
+        .with_context(|| format!("failed to download WPS file: {url}"))?;
     let status = response.status();
-    ensure!(status.is_success(), "WPS 下载返回 HTTP {status}");
+    ensure!(status.is_success(), "WPS download returned HTTP {status}");
     if let Some(length) = response.content_length() {
-        ensure!(length <= MAX_OFFICE_BYTES, "WPS 文件过大：{length} 字节");
+        ensure!(length <= MAX_OFFICE_BYTES, "WPS file too large: {length} bytes");
     }
     let tmp_path = directory.join(format!(".{file_name}.part-{}", uuid::Uuid::new_v4()));
     let mut file = tokio::fs::File::create(&tmp_path)
         .await
-        .with_context(|| format!("创建 WPS 临时文件失败：{}", tmp_path.display()))?;
+        .with_context(|| format!("failed to create WPS temp file: {}", tmp_path.display()))?;
     let mut downloaded: u64 = 0;
     let stream_result: Result<()> = async {
         use tokio::io::AsyncWriteExt as _;
         while let Some(chunk) = response
             .chunk()
             .await
-            .with_context(|| format!("读取 WPS 文件失败：{url}"))?
+            .with_context(|| format!("failed to read WPS file: {url}"))?
         {
             downloaded = downloaded
                 .checked_add(chunk.len() as u64)
                 .filter(|&total| total <= MAX_OFFICE_BYTES)
-                .ok_or_else(|| anyhow::anyhow!("WPS 文件过大：超过 {MAX_OFFICE_BYTES} 字节"))?;
+                .ok_or_else(|| anyhow::anyhow!("WPS file too large: exceeds {MAX_OFFICE_BYTES} bytes"))?;
             file.write_all(&chunk)
                 .await
-                .with_context(|| format!("写入 WPS 文件失败：{}", tmp_path.display()))?;
+                .with_context(|| format!("failed to write WPS file: {}", tmp_path.display()))?;
         }
         file.flush()
             .await
-            .with_context(|| format!("刷新 WPS 文件失败：{}", tmp_path.display()))?;
+            .with_context(|| format!("failed to flush WPS file: {}", tmp_path.display()))?;
         Ok(())
     }
     .await;
@@ -745,7 +745,7 @@ async fn download_office(
     if let Err(error) = tokio::fs::rename(&tmp_path, &target).await {
         let _ = tokio::fs::remove_file(&tmp_path).await;
         return Err(
-            anyhow::Error::new(error).context(format!("保存 WPS 文件失败：{}", target.display()))
+            anyhow::Error::new(error).context(format!("failed to save WPS file: {}", target.display()))
         );
     }
     tracing::info!(

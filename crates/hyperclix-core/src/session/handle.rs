@@ -41,15 +41,15 @@ impl Session {
         options: ConnectOptions,
         mut cancelled: tokio::sync::watch::Receiver<bool>,
     ) -> Result<Self> {
-        ensure!(!*cancelled.borrow(), "连接已取消");
+        ensure!(!*cancelled.borrow(), "connection cancelled");
         let link = tokio::select! {
             biased;
-            _ = wait_cancelled(&mut cancelled) => anyhow::bail!("连接已取消"),
-            result = link::open_lan(endpoint) => result.context("绑定电脑局域网接口")?,
+            _ = wait_cancelled(&mut cancelled) => anyhow::bail!("connection cancelled"),
+            result = link::open_lan(endpoint) => result.context("bind local LAN interface")?,
         };
         if *cancelled.borrow() {
             let _ = link.close().await;
-            anyhow::bail!("连接已取消");
+            anyhow::bail!("connection cancelled");
         }
         let timeout = options.timeout;
         let (session, waiting) = Self::start_link(account, endpoint, options, Box::new(link))?;
@@ -57,14 +57,14 @@ impl Session {
             biased;
             _ = wait_cancelled(&mut cancelled) => {
                 let _ = session.close().await;
-                anyhow::bail!("连接已取消");
+                anyhow::bail!("connection cancelled");
             }
             result = tokio::time::timeout(timeout, waiting) => match result {
                 Ok(Ok(result)) => {
                     result?;
                     if *cancelled.borrow() {
                         let _ = session.close().await;
-                        anyhow::bail!("连接已取消");
+                        anyhow::bail!("connection cancelled");
                     }
                     if let Err(error) = session.publish_camera_services().await {
                         tracing::warn!(
@@ -74,14 +74,14 @@ impl Session {
                     }
                     if *cancelled.borrow() {
                         let _ = session.close().await;
-                        anyhow::bail!("连接已取消");
+                        anyhow::bail!("connection cancelled");
                     }
                     Ok(session)
                 }
-                Ok(Err(_)) => anyhow::bail!("连接在 Networking 上线前结束"),
+                Ok(Err(_)) => anyhow::bail!("connection ended before Networking came online"),
                 Err(_) => {
                     let _ = session.close().await;
-                    anyhow::bail!("连接超时：未收到 Networking 成功回包");
+                    anyhow::bail!("connection timed out: no Networking success response received");
                 }
             },
         }
@@ -154,15 +154,15 @@ impl Session {
         options: ConnectOptions,
         mut cancelled: tokio::sync::watch::Receiver<bool>,
     ) -> Result<Self> {
-        ensure!(!*cancelled.borrow(), "连接已取消");
+        ensure!(!*cancelled.borrow(), "connection cancelled");
         let link = tokio::select! {
             biased;
-            _ = wait_cancelled(&mut cancelled) => anyhow::bail!("连接已取消"),
+            _ = wait_cancelled(&mut cancelled) => anyhow::bail!("connection cancelled"),
             result = link::open_ble(device, options.timeout) => result?,
         };
         if *cancelled.borrow() {
             let _ = link.close().await;
-            anyhow::bail!("连接已取消");
+            anyhow::bail!("connection cancelled");
         }
         let endpoint = DeviceEndpoint {
             local_ip: Ipv4Addr::UNSPECIFIED,
@@ -178,21 +178,21 @@ impl Session {
             biased;
             _ = wait_cancelled(&mut cancelled) => {
                 let _ = session.close().await;
-                anyhow::bail!("连接已取消")
+                anyhow::bail!("connection cancelled")
             }
             result = tokio::time::timeout(timeout, waiting) => match result {
                 Ok(Ok(Ok(()))) => {
                     if *cancelled.borrow() {
                         let _ = session.close().await;
-                        anyhow::bail!("连接已取消");
+                        anyhow::bail!("connection cancelled");
                     }
                     Ok(session)
                 }
                 Ok(Ok(Err(error))) => Err(error),
-                Ok(Err(_)) => anyhow::bail!("BLE连接在 Networking 上线前结束"),
+                Ok(Err(_)) => anyhow::bail!("BLE connection ended before Networking came online"),
                 Err(_) => {
                     let _ = session.close().await;
-                    anyhow::bail!("BLE同账号认证超时：未收到 Networking 成功回包")
+                    anyhow::bail!("BLE same-account auth timed out: no Networking success response received")
                 }
             },
         }
@@ -209,7 +209,7 @@ impl Session {
         options: ConnectOptions,
         mut cancelled: tokio::sync::watch::Receiver<bool>,
     ) -> Result<Self> {
-        ensure!(!*cancelled.borrow(), "连接已取消");
+        ensure!(!*cancelled.borrow(), "connection cancelled");
         let ble_options = ConnectOptions {
             wifi_capabilities: None,
             p2p_device_address: None,
@@ -227,7 +227,7 @@ impl Session {
                     biased;
                     _ = wait_cancelled(&mut cancelled) => {
                         let _ = ble_session.close().await;
-                        anyhow::bail!("连接已取消");
+                        anyhow::bail!("connection cancelled");
                     }
                     _ = &mut wait => break,
                     event = events.recv() => match event {
@@ -249,9 +249,9 @@ impl Session {
         if let Err(error) = ble_session.close().await {
             tracing::debug!("[session] close bootstrap BLE session after LAN resolve: {error:#}");
         }
-        ensure!(!*cancelled.borrow(), "连接已取消");
+        ensure!(!*cancelled.borrow(), "connection cancelled");
         let info = lan_info.context(
-            "手机未在 BLE Networking 中上报局域网 IP 和 KCP 端口（请确认手机已连接 Wi-Fi）",
+            "phone did not report LAN IP and KCP port over BLE Networking (ensure phone is connected to Wi-Fi)",
         )?;
         let preferred = (!local_ip.is_unspecified()).then_some(local_ip);
         let resolved_local = match crate::discovery::find_local_ip_in_subnet(info.ip, preferred) {
@@ -277,7 +277,7 @@ impl Session {
                     p
                 }
                 None => anyhow::bail!(
-                    "手机上报局域网地址 {}，但本机未找到同网段局域网接口（请确认手机与电脑连接同一 Wi-Fi）",
+                    "phone reported LAN address {}, but no local LAN interface in the same subnet was found (ensure phone and PC are on the same Wi-Fi)",
                     info.ip
                 ),
             },
@@ -289,7 +289,7 @@ impl Session {
                     );
                     p
                 }
-                None => return Err(error).context("读取本机局域网接口失败"),
+                None => return Err(error).context("failed to read local LAN interfaces"),
             },
         };
         let endpoint = DeviceEndpoint {
@@ -326,7 +326,7 @@ impl Session {
         options: ConnectOptions,
         mut cancelled: tokio::sync::watch::Receiver<bool>,
     ) -> Result<Self> {
-        ensure!(!*cancelled.borrow(), "连接已取消");
+        ensure!(!*cancelled.borrow(), "connection cancelled");
         let is_pc = account.profile() == DeviceProfile::Pc;
         let ble_options = if is_pc && let Some(ref u) = upgrader {
             ConnectOptions {
@@ -356,7 +356,7 @@ impl Session {
                     biased;
                     _ = wait_cancelled(&mut cancelled) => {
                         let _ = ble_session.close().await;
-                        anyhow::bail!("连接已取消");
+                        anyhow::bail!("connection cancelled");
                     }
                     _ = &mut wait => break,
                     event = events.recv() => match event {
@@ -379,7 +379,7 @@ impl Session {
 
         if *cancelled.borrow() {
             let _ = ble_session.close().await;
-            anyhow::bail!("连接已取消");
+            anyhow::bail!("connection cancelled");
         }
 
         let matched_lan = if let Some(ref info) = lan_info {
@@ -425,7 +425,7 @@ impl Session {
                     "[session] close bootstrap BLE session after smart LAN match: {error:#}"
                 );
             }
-            ensure!(!*cancelled.borrow(), "连接已取消");
+            ensure!(!*cancelled.borrow(), "connection cancelled");
             let lan_options = if is_pc {
                 ConnectOptions {
                     wifi_capabilities: upgrader
@@ -459,17 +459,17 @@ impl Session {
             && let Some(reason) = disconnected_reason
         {
             let _ = ble_session.close().await;
-            anyhow::bail!("BLE 连接在等待网络信息时断开：{reason}");
+            anyhow::bail!("BLE connection disconnected while waiting for network info: {reason}");
         }
 
         if !is_pc {
             let _ = ble_session.close().await;
-            anyhow::bail!("OTHER_PC 仅支持同局域网连接，请确认手机与电脑处于同一 Wi-Fi");
+            anyhow::bail!("OTHER_PC only supports same-LAN connections; ensure phone and PC are on the same Wi-Fi");
         }
 
         let Some(upgrader) = upgrader else {
             let _ = ble_session.close().await;
-            anyhow::bail!("手机与电脑不在同一局域网，且本机未检测到支持 Wi-Fi Direct 的无线网卡");
+            anyhow::bail!("phone and PC are not on the same LAN, and no wireless adapter supporting Wi-Fi Direct was detected");
         };
 
         tracing::info!(
@@ -679,15 +679,15 @@ impl Session {
                 reply,
             })
             .await
-            .context("连接已经关闭")?;
+            .context("connection is closed")?;
         tokio::time::timeout(self.inner.options.timeout, wait)
             .await
-            .context("业务通道建立超时")?
-            .context("业务通道建立中断")?
+            .context("timed out establishing service channel")?
+            .context("service channel setup interrupted")?
     }
     /// Wait for one reverse SDK channel. Ready channels are retained until claimed.
     pub(crate) async fn accept_channel(&self, service: &str) -> Result<Channel> {
-        ensure!(INCOMING.contains(&service), "未注册的入站服务 {service}");
+        ensure!(INCOMING.contains(&service), "unregistered inbound service {service}");
         let (reply, wait) = oneshot::channel();
         self.inner
             .commands
@@ -696,8 +696,8 @@ impl Session {
                 reply,
             })
             .await
-            .context("连接已经关闭")?;
-        let channel = wait.await.context("入站通道等待中断")??;
+            .context("connection is closed")?;
+        let channel = wait.await.context("inbound channel wait interrupted")??;
         if let Err(error) = crate::session::policy::check(service, channel.link_kind()) {
             self.report_failure("policy", format!("{error:#}"));
             let _ = channel.close().await;
@@ -715,7 +715,7 @@ impl Session {
                 reply,
             })
             .await
-            .context("连接已经关闭")?;
+            .context("connection is closed")?;
         wait.await?
     }
     pub(crate) async fn begin_link_upgrade(&self, query: &[u8], timeout: Duration) -> Result<u32> {
@@ -775,7 +775,7 @@ impl Session {
                 reply,
             })
             .await
-            .context("Networking已关闭，无法更新业务服务")?;
+            .context("Networking is closed; cannot update service registration")?;
         wait.await?
     }
     /// Publish the PC-side hardware service after Networking is up. Doing it
@@ -801,7 +801,7 @@ impl Session {
             Ok(())
         } else {
             wait.await
-                .context("会话关闭确认中断")
+                .context("session close acknowledgement interrupted")
                 .and_then(|result| result)
         };
         let link = self.inner.p2p_link.lock().unwrap().take();

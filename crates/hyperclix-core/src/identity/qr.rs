@@ -30,7 +30,7 @@ impl QrLogin {
     pub async fn begin(directory: impl AsRef<Path>, sid: &str) -> Result<Self> {
         ensure!(
             ["miconnect", "micloud", "deviceinfo"].contains(&sid),
-            "未知小米服务SID"
+            "unknown Xiaomi service SID"
         );
         let cookies = Arc::new(Jar::default());
         let client = Client::builder()
@@ -66,7 +66,7 @@ impl QrLogin {
         .await?;
         ensure!(
             qr["code"].as_i64() == Some(0),
-            "二维码初始化失败，code={}",
+            "QR code initialization failed, code={}",
             qr["code"]
         );
         let directory = directory.as_ref().to_path_buf();
@@ -82,7 +82,7 @@ impl QrLogin {
             .await
             .map_err(http_error)?;
         save_private(&image_path, &image).await?;
-        let expires_in = Duration::from_secs(qr["timeout"].as_u64().context("二维码缺少有效期")?);
+        let expires_in = Duration::from_secs(qr["timeout"].as_u64().context("QR code response missing timeout")?);
         Ok(Self {
             image_path,
             expires_in,
@@ -99,7 +99,7 @@ impl QrLogin {
             let remaining = self
                 .deadline
                 .saturating_duration_since(tokio::time::Instant::now());
-            ensure!(!remaining.is_zero(), "二维码已过期");
+            ensure!(!remaining.is_zero(), "QR code expired");
             match self
                 .client
                 .get(&self.polling_url)
@@ -114,7 +114,7 @@ impl QrLogin {
         };
         ensure!(
             authorized["code"].as_i64() == Some(0),
-            "扫码授权未完成，code={}",
+            "QR authorization not completed, code={}",
             authorized["code"]
         );
         let mut credentials = Credentials {
@@ -132,7 +132,7 @@ impl QrLogin {
             let nonce = authorized["nonce"]
                 .as_i64()
                 .or_else(|| authorized["nonce"].as_str().and_then(|v| v.parse().ok()))
-                .context("授权响应缺少nonce")?;
+                .context("authorization response missing nonce")?;
             let signature = STANDARD.encode(openssl::sha::sha1(
                 format!("nonce={nonce}&{}", credentials.security).as_bytes(),
             ));
@@ -164,7 +164,7 @@ impl QrLogin {
         credentials.service_token = service_token(&self.sid, &cookie_headers).unwrap_or_default();
         ensure!(
             !credentials.service_token.is_empty(),
-            "授权回调没有返回 serviceToken"
+            "authorization callback did not return serviceToken"
         );
         save_private(
             &self.directory.join("credentials.json"),

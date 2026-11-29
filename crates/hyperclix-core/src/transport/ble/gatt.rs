@@ -140,7 +140,7 @@ struct AttSocket {
 impl AttSocket {
     async fn connect(device: &BleDevice, deadline: tokio::time::Instant) -> Result<Self> {
         let peer_bdaddr = parse_bdaddr(&device.address)
-            .with_context(|| format!("无效的手机蓝牙地址 {:?}", device.address))?;
+            .with_context(|| format!("invalid phone Bluetooth address {:?}", device.address))?;
         let peer_type = bdaddr_type(&device.address_type);
         let (local_bdaddr, local_type) = if device.adapter_address.is_empty() {
             ([0u8; 6], BDADDR_LE_PUBLIC)
@@ -154,7 +154,7 @@ impl AttSocket {
         let mut last_error = None;
         for attempt in 1..=3 {
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-            ensure!(!remaining.is_zero(), "连接手机 BLE ATT 超时");
+            ensure!(!remaining.is_zero(), "timed out connecting to phone BLE ATT");
             match connect_once(local_bdaddr, local_type, peer_bdaddr, peer_type, remaining).await {
                 Ok(fd) => {
                     tracing::info!(
@@ -179,7 +179,7 @@ impl AttSocket {
                     );
                     if matches!(raw, Some(libc::EADDRINUSE | libc::EISCONN)) {
                         bail!(
-                            "蓝牙 ATT 通道已被系统占用（errno={raw:?}）；如果手机之前被错误配对或连接过，请先在系统蓝牙中移除该设备后重试"
+                            "Bluetooth ATT channel is already in use by the system (errno={raw:?}); if the phone was previously paired or connected, remove it from system Bluetooth settings and retry"
                         );
                     }
                     last_error = Some(error);
@@ -191,9 +191,9 @@ impl AttSocket {
             }
         }
         let error = last_error
-            .unwrap_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "BLE L2CAP ATT 连接超时"));
+            .unwrap_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "BLE L2CAP ATT connection timed out"));
         Err(anyhow::Error::new(error).context(format!(
-            "无配对 L2CAP ATT 连接手机 {} ({}) 失败",
+            "unpaired L2CAP ATT connection to phone {} ({}) failed",
             device.address, device.address_type
         )))
     }
@@ -341,7 +341,7 @@ impl AttSocket {
                 }
                 Err((_, _, ATT_ERR_ATTRIBUTE_NOT_FOUND)) => break,
                 Err((_, handle, code)) => {
-                    bail!("发现手机 GATT 主服务失败：handle=0x{handle:04x} att_err=0x{code:02x}");
+                    bail!("failed to discover phone GATT primary services: handle=0x{handle:04x} att_err=0x{code:02x}");
                 }
             }
         }
@@ -351,7 +351,7 @@ impl AttSocket {
     async fn discover_lyra_in_service(&self, svc: &PrimaryService) -> Result<Option<LyraHandles>> {
         ensure!(
             svc.start != 0 && svc.end >= svc.start,
-            "无效的 GATT 服务句柄范围 0x{:04x}..=0x{:04x}",
+            "invalid GATT service handle range 0x{:04x}..=0x{:04x}",
             svc.start,
             svc.end
         );
@@ -373,7 +373,7 @@ impl AttSocket {
                 }
                 Err((_, _, ATT_ERR_ATTRIBUTE_NOT_FOUND)) => break,
                 Err((_, handle, code)) => {
-                    bail!("发现 Lyra GATT 特征失败：handle=0x{handle:04x} att_err=0x{code:02x}");
+                    bail!("failed to discover Lyra GATT characteristics: handle=0x{handle:04x} att_err=0x{code:02x}");
                 }
             }
         }
@@ -397,11 +397,11 @@ impl AttSocket {
             return Ok(None);
         };
 
-        ensure!(notify_handle < 0xFFFF, "无效的 Lyra BLE 通知特征句柄");
+        ensure!(notify_handle < 0xFFFF, "invalid Lyra BLE notify characteristic handle");
         let cccd_handle = self
             .find_cccd(notify_handle + 1, notify_end)
             .await?
-            .context("手机 Lyra BLE 通知特征缺少 CCCD (0x2902)")?;
+            .context("phone Lyra BLE notify characteristic missing CCCD (0x2902)")?;
         Ok(Some(LyraHandles {
             write_handle,
             write_props,
@@ -432,7 +432,7 @@ impl AttSocket {
                 }
                 Err((_, _, ATT_ERR_ATTRIBUTE_NOT_FOUND)) => break,
                 Err((_, handle, code)) => {
-                    bail!("查找 Lyra CCCD 失败：handle=0x{handle:04x} att_err=0x{code:02x}");
+                    bail!("failed to find Lyra CCCD: handle=0x{handle:04x} att_err=0x{code:02x}");
                 }
             }
         }
@@ -447,7 +447,7 @@ impl AttSocket {
         match self.request(&pdu, ATT_WRITE_RSP).await? {
             Ok(_) => Ok(()),
             Err((_, err_handle, code)) => {
-                bail!("ATT Write 失败：handle=0x{err_handle:04x} att_err=0x{code:02x}")
+                bail!("ATT Write failed: handle=0x{err_handle:04x} att_err=0x{code:02x}")
             }
         }
     }
@@ -565,12 +565,12 @@ async fn connect_once(
 
 fn parse_bdaddr(address: &str) -> Result<[u8; 6]> {
     let parts: Vec<&str> = address.split(':').collect();
-    ensure!(parts.len() == 6, "蓝牙地址格式错误：{address:?}");
+    ensure!(parts.len() == 6, "invalid Bluetooth address format: {address:?}");
     let mut out = [0u8; 6];
     for (idx, part) in parts.iter().enumerate() {
         // Linux kernel bdaddr_t is little-endian (reversed octet order).
         out[5 - idx] =
-            u8::from_str_radix(part, 16).with_context(|| format!("蓝牙地址字节无效：{part:?}"))?;
+            u8::from_str_radix(part, 16).with_context(|| format!("invalid Bluetooth address octet: {part:?}"))?;
     }
     Ok(out)
 }
@@ -665,14 +665,14 @@ impl BleChannel {
                     }
                 }
             }
-            let handles = handles.context("手机未提供 Lyra BLE 写/通知特征")?;
+            let handles = handles.context("phone did not expose Lyra BLE write/notify characteristics")?;
             let use_write_request = if handles.write_props & 0x08 != 0 {
                 true
             } else if handles.write_props & 0x04 != 0 {
                 false
             } else {
                 bail!(
-                    "Lyra BLE 写特征不支持写入（props=0x{:02x}）",
+                    "Lyra BLE write characteristic does not support write (props=0x{:02x})",
                     handles.write_props
                 );
             };
@@ -680,10 +680,10 @@ impl BleChannel {
             // Subscribe notifications via CCCD (0x01 0x00) without encryption.
             att.write_request_sync(handles.cccd_handle, &[0x01, 0x00])
                 .await
-                .context("订阅手机 Lyra BLE 通知特征失败")?;
+                .context("failed to subscribe to phone Lyra BLE notify characteristic")?;
 
             let packet_size = usize::from(mtu.min(483)).saturating_sub(3);
-            ensure!(packet_size > 8, "协商得到的 ATT MTU ({mtu}) 过小");
+            ensure!(packet_size > 8, "negotiated ATT MTU ({mtu}) is too small");
             tracing::info!(
                 "[nearby] Lyra BLE L2CAP ATT ready (no pairing): mtu={mtu} write=0x{:04x} notify=0x{:04x} cccd=0x{:04x} mode={}",
                 handles.write_handle,
@@ -725,7 +725,7 @@ impl BleChannel {
 
         tokio::time::timeout(timeout, setup)
             .await
-            .context("无配对 BLE GATT 建链超时")?
+            .context("unpaired BLE GATT setup timed out")?
     }
 
     pub fn sender(&self) -> BleSender {
@@ -825,7 +825,7 @@ async fn run_att_pump(
             }
             _ = write_timeout => {
                 if let Some(pending) = in_flight.take() {
-                    let _ = pending.reply.send(Err(anyhow::anyhow!("等待手机 BLE ATT 写确认超时")));
+                    let _ = pending.reply.send(Err(anyhow::anyhow!("timed out waiting for phone BLE ATT write confirmation")));
                 }
                 let _ = incoming_tx.send(Err(io::Error::new(
                     io::ErrorKind::TimedOut,
@@ -885,7 +885,7 @@ async fn run_att_pump(
                     Ok(n) => n,
                     Err(error) => {
                         if let Some(pending) = in_flight.take() {
-                            let _ = pending.reply.send(Err(anyhow::anyhow!("BLE 写入期间连接断开：{error:#}")));
+                            let _ = pending.reply.send(Err(anyhow::anyhow!("BLE connection lost during write: {error:#}")));
                         }
                         let _ = incoming_tx.send(Err(error));
                         break;
@@ -897,7 +897,7 @@ async fn run_att_pump(
                     Ok(false) => {}
                     Err(error) => {
                         if let Some(pending) = in_flight.take() {
-                            let _ = pending.reply.send(Err(anyhow::anyhow!("回复手机 ATT 请求失败：{error:#}")));
+                            let _ = pending.reply.send(Err(anyhow::anyhow!("failed to reply to phone ATT request: {error:#}")));
                         }
                         let _ = incoming_tx.send(Err(error));
                         break;
@@ -953,7 +953,7 @@ async fn run_att_pump(
                         let code = pdu[4];
                         if let Some(pending) = in_flight.take() {
                             let _ = pending.reply.send(Err(anyhow::anyhow!(
-                                "写 Lyra BLE 特征被拒绝：handle=0x{err_handle:04x} att_err=0x{code:02x}"
+                                "write to Lyra BLE characteristic rejected: handle=0x{err_handle:04x} att_err=0x{code:02x}"
                             )));
                         }
                     }
@@ -983,11 +983,11 @@ fn parse_primary_services_rsp(
     rsp: &[u8],
     start: u16,
 ) -> Result<(Vec<PrimaryService>, Option<u16>)> {
-    ensure!(rsp.len() >= 2, "截断的 ATT Primary Service 响应");
+    ensure!(rsp.len() >= 2, "truncated ATT Primary Service response");
     let entry_len = usize::from(rsp[1]);
     ensure!(
         entry_len == 6 || entry_len == 20,
-        "不支持的 ATT Primary Service 条目长度 {entry_len}"
+        "unsupported ATT Primary Service entry length {entry_len}"
     );
     let mut batch = Vec::new();
     let mut last_end = 0u16;
@@ -996,7 +996,7 @@ fn parse_primary_services_rsp(
         let svc_end = u16::from_le_bytes([chunk[2], chunk[3]]);
         ensure!(
             svc_start >= start && svc_end >= svc_start && svc_end > last_end,
-            "手机返回了无效或未递增的 ATT Primary Service 句柄范围 0x{svc_start:04x}..=0x{svc_end:04x}"
+            "phone returned invalid or non-advancing ATT Primary Service handle range 0x{svc_start:04x}..=0x{svc_end:04x}"
         );
         let uuid = if entry_len == 6 {
             GattUuid::Uuid16(u16::from_le_bytes([chunk[4], chunk[5]]))
@@ -1010,13 +1010,13 @@ fn parse_primary_services_rsp(
             uuid,
         });
     }
-    ensure!(!batch.is_empty(), "空的 ATT Primary Service 响应");
+    ensure!(!batch.is_empty(), "empty ATT Primary Service response");
     if last_end == 0xFFFF {
         return Ok((batch, None));
     }
     let next = last_end + 1;
     if next <= start {
-        bail!("ATT Primary Service 句柄未递增 (start=0x{start:04x}, end=0x{last_end:04x})");
+        bail!("ATT Primary Service handles did not advance (start=0x{start:04x}, end=0x{last_end:04x})");
     }
     Ok((batch, Some(next)))
 }
@@ -1028,11 +1028,11 @@ fn parse_characteristics_rsp(
     start: u16,
     end: u16,
 ) -> Result<(Vec<CharacteristicRow>, Option<u16>)> {
-    ensure!(rsp.len() >= 2, "截断的 ATT Characteristic 响应");
+    ensure!(rsp.len() >= 2, "truncated ATT Characteristic response");
     let entry_len = usize::from(rsp[1]);
     ensure!(
         entry_len == 7 || entry_len == 21,
-        "不支持的 ATT Characteristic 条目长度 {entry_len}"
+        "unsupported ATT Characteristic entry length {entry_len}"
     );
     let mut batch = Vec::new();
     let mut last_decl = 0u16;
@@ -1040,7 +1040,7 @@ fn parse_characteristics_rsp(
         let decl_handle = u16::from_le_bytes([chunk[0], chunk[1]]);
         ensure!(
             decl_handle >= start && decl_handle <= end && decl_handle > last_decl,
-            "手机返回了无效或未递增的 ATT Characteristic 句柄 0x{decl_handle:04x}"
+            "phone returned invalid or non-advancing ATT Characteristic handle 0x{decl_handle:04x}"
         );
         let props = chunk[2];
         let val_handle = u16::from_le_bytes([chunk[3], chunk[4]]);
@@ -1052,24 +1052,24 @@ fn parse_characteristics_rsp(
         last_decl = decl_handle;
         batch.push((decl_handle, props, val_handle, uuid));
     }
-    ensure!(!batch.is_empty(), "空的 ATT Characteristic 响应");
+    ensure!(!batch.is_empty(), "empty ATT Characteristic response");
     if last_decl >= end || last_decl == 0xFFFF {
         return Ok((batch, None));
     }
     let next = last_decl + 1;
     if next <= start {
-        bail!("ATT Characteristic 句柄未递增 (start=0x{start:04x}, last=0x{last_decl:04x})");
+        bail!("ATT Characteristic handles did not advance (start=0x{start:04x}, last=0x{last_decl:04x})");
     }
     Ok((batch, Some(next)))
 }
 
 fn parse_find_info_rsp(rsp: &[u8], start: u16, end: u16) -> Result<(Option<u16>, Option<u16>)> {
-    ensure!(rsp.len() >= 2, "截断的 ATT Find Info 响应");
+    ensure!(rsp.len() >= 2, "truncated ATT Find Info response");
     let format = rsp[1];
     let entry_len = match format {
         1 => 4,
         2 => 18,
-        other => bail!("不支持的 ATT Find Info 格式 {other}"),
+        other => bail!("unsupported ATT Find Info format {other}"),
     };
     let mut count = 0usize;
     let mut last_handle = 0u16;
@@ -1077,7 +1077,7 @@ fn parse_find_info_rsp(rsp: &[u8], start: u16, end: u16) -> Result<(Option<u16>,
         let handle = u16::from_le_bytes([chunk[0], chunk[1]]);
         ensure!(
             handle >= start && handle <= end && handle > last_handle,
-            "手机返回了无效或未递增的 ATT Descriptor 句柄 0x{handle:04x}"
+            "phone returned invalid or non-advancing ATT Descriptor handle 0x{handle:04x}"
         );
         last_handle = handle;
         count += 1;
@@ -1085,13 +1085,13 @@ fn parse_find_info_rsp(rsp: &[u8], start: u16, end: u16) -> Result<(Option<u16>,
             return Ok((Some(handle), None));
         }
     }
-    ensure!(count > 0, "空的 ATT Find Info 响应");
+    ensure!(count > 0, "empty ATT Find Info response");
     if last_handle >= end || last_handle == 0xFFFF {
         return Ok((None, None));
     }
     let next = last_handle + 1;
     if next <= start {
-        bail!("ATT Find Info 句柄未递增 (start=0x{start:04x}, last=0x{last_handle:04x})");
+        bail!("ATT Find Info handles did not advance (start=0x{start:04x}, last=0x{last_handle:04x})");
     }
     Ok((None, Some(next)))
 }

@@ -157,10 +157,10 @@ impl PhysicalActor {
                         if !c.outgoing {
                             c.phase = 3;
                             self.phase(&format!(
-                                "入站 Networking同步请求已认证，回复已排队 full={full}"
+                                "inbound Networking sync request authenticated, reply queued full={full}"
                             ));
                             if let Some(ready) = self.ready.take() {
-                                self.phase("已连接");
+                                self.phase("Connected");
                                 self.session
                                     .lifecycle()
                                     .transition(crate::session::SessionState::NetworkingReady);
@@ -174,7 +174,7 @@ impl PhysicalActor {
                         }
                     }
                     NetworkingMessage::Reply { status, device, .. } => {
-                        ensure!(status == 0, "Networking同步被拒绝：{status}");
+                        ensure!(status == 0, "Networking sync rejected: {status}");
                         let region_changed = match self.remember_networking_peer(&device) {
                             Ok(changed) => changed,
                             Err(error) => {
@@ -190,7 +190,7 @@ impl PhysicalActor {
                             self.queue_on(c.physical, &network_transport(c, 0, &sync)?)?;
                         }
                         if let Some(ready) = self.ready.take() {
-                            self.phase("已连接");
+                            self.phase("Connected");
                             self.session
                                 .lifecycle()
                                 .transition(crate::session::SessionState::NetworkingReady);

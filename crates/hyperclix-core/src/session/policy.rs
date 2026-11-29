@@ -21,8 +21,8 @@ impl LinkRequirement {
     }
     fn describe(self) -> &'static str {
         match self {
-            Self::Any => "任意链路",
-            Self::LanOrDirect => "局域网或 Wi-Fi Direct 链路",
+            Self::Any => "any link",
+            Self::LanOrDirect => "LAN or Wi-Fi Direct link",
         }
     }
 }
@@ -48,9 +48,9 @@ impl LinkPolicy {
     fn missing(&self) -> anyhow::Error {
         let requirement = self.required.unwrap_or(LinkRequirement::Any);
         match requirement {
-            LinkRequirement::Any => anyhow::anyhow!("缺少{}", requirement.describe()),
+            LinkRequirement::Any => anyhow::anyhow!("missing {}", requirement.describe()),
             LinkRequirement::LanOrDirect => {
-                anyhow::anyhow!("缺少{}（{MISHARE_P2P_CONFLICT}）", requirement.describe())
+                anyhow::anyhow!("missing {} ({MISHARE_P2P_CONFLICT})", requirement.describe())
             }
         }
     }

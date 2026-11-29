@@ -160,11 +160,11 @@ impl Clipboard {
     }
     pub async fn open_with_cache(session: &Session, cache: impl AsRef<Path>) -> Result<Self> {
         let capability = session.peer_service_data(PHONE_SERVICE).context(
-            "手机尚未发布 universalClipboard 服务，请检查手机跨设备剪贴板开关并重新连接",
+            "phone has not advertised the universalClipboard service; enable cross-device clipboard on the phone and reconnect",
         )?;
         ensure!(
             capability.first().is_some_and(|value| value & 1 != 0),
-            "手机 universalClipboard 能力位未开启"
+            "phone universalClipboard capability bit is disabled"
         );
         let cache = cache.as_ref().to_path_buf();
         std::fs::DirBuilder::new()
@@ -178,7 +178,7 @@ impl Clipboard {
         session
             .set_service("pcmanager", "universalClipboard", Some(&[1]))
             .await
-            .context("启用 UniversalClipboard 服务声明")?;
+            .context("failed to advertise UniversalClipboard service")?;
         let (updates, _) = watch::channel(());
         let context = ContextData {
             session: session.clone(),
@@ -192,7 +192,7 @@ impl Clipboard {
             service_enabled: Arc::new(AtomicBool::new(true)),
         };
         let task = tokio::spawn(run(context.clone(), stopped, state_tx, incoming));
-        session.report_phase("剪贴板：已启用 universalClipboard，文本/HTML/图片/文件走独立服务");
+        session.report_phase("clipboard: universalClipboard enabled; text/HTML/images/files use dedicated service");
         Ok(Self {
             inner: Arc::new(ClipboardInner {
                 context,
@@ -229,11 +229,11 @@ impl Clipboard {
     pub async fn publish(&self, content: &ClipboardContent) -> Result<()> {
         ensure!(
             !self.inner.closed.load(Ordering::Acquire),
-            "剪贴板同步已经停止"
+            "clipboard sync has stopped"
         );
         ensure!(
             self.state() == ClipboardState::Running,
-            "UniversalClipboard 接收已结束"
+            "UniversalClipboard receiver has ended"
         );
         // Sequence IDs wrap modulo 127: (previous + 1) % 127.
         let sequence = self
@@ -245,15 +245,15 @@ impl Clipboard {
             timestamp: epoch_ms(),
         };
         let advertisement = local.advertisement(sequence);
-        ensure!(!advertisement.mimes.is_empty(), "剪贴板内容为空");
+        ensure!(!advertisement.mimes.is_empty(), "clipboard content is empty");
         ensure!(
             advertisement.mimes.len() <= 7,
-            "UniversalClipboard 单次最多支持7个条目（文本/HTML合为一个条目）"
+            "UniversalClipboard supports at most 7 items per publish (text/HTML count as one item)"
         );
         for file in &content.files {
             ensure!(
                 tokio::fs::metadata(&file.path).await?.is_file(),
-                "剪贴板文件不是普通文件"
+                "clipboard file is not a regular file"
             );
         }
         let frame = TopicAdvertisement::encode(&advertisement)?;
@@ -271,7 +271,7 @@ impl Clipboard {
             .send_networking(1, &frame)
             .await?;
         self.inner.context.session.report_phase(format!(
-            "剪贴板：已发布 sequence={sequence}，{}个条目；保留内容供手机拉取",
+            "clipboard: published sequence={sequence} items={}; retaining content for phone fetch",
             advertisement.mimes.len()
         ));
         Ok(())
@@ -301,12 +301,12 @@ async fn run(
     let mut acceptance = Box::pin(accept_session.accept_channel(LOCAL_SERVICE));
     let reason = loop {
         tokio::select! {
-            _ = stopped.changed() => break "同步已停止".to_owned(),
+            _ = stopped.changed() => break "sync stopped".to_owned(),
             event = incoming.recv() => match event {
                 Ok(SessionEvent::Disconnected(reason)) => break reason,
                 Ok(SessionEvent::Networking { module: 1, data }) => match TopicAdvertisement::decode(&data) {
                     Ok(items) => for metadata in items {
-                        context.session.report_phase(format!("剪贴板：手机元数据 sequence={} items={} extend={} advanced={}", metadata.sequence, metadata.mimes.len(), metadata.extended.len(), metadata.advanced));
+                        context.session.report_phase(format!("clipboard: phone metadata sequence={} items={} extend={} advanced={}", metadata.sequence, metadata.mimes.len(), metadata.extended.len(), metadata.advanced));
                         let generation = context.generation.fetch_add(1, Ordering::AcqRel) + 1;
                         context.updates.send_replace(());
                         if let Some(content) = inline_content(&metadata) {
@@ -325,7 +325,7 @@ async fn run(
                             Ok::<(), anyhow::Error>(())
                         });
                     },
-                    Err(error) => context.session.report_phase(format!("剪贴板元数据解析：{error:#}")),
+                    Err(error) => context.session.report_phase(format!("clipboard metadata decode failed: {error:#}")),
                 },
                 Ok(_) => {}
                 Err(broadcast::error::RecvError::Lagged(skipped)) => {
@@ -335,7 +335,7 @@ async fn run(
                     continue;
                 }
                 Err(broadcast::error::RecvError::Closed) => {
-                    break "UniversalClipboard Networking 接收结束：channel closed".to_owned();
+                    break "UniversalClipboard Networking receiver ended: channel closed".to_owned();
                 }
             },
             channel = &mut acceptance => {
@@ -346,21 +346,21 @@ async fn run(
                         let stop = stopped.clone();
                         jobs.spawn(async move { serve(&next, channel, stop).await });
                     },
-                    Err(error) => break format!("UniversalClipboard 内容接收结束：{error:#}"),
+                    Err(error) => break format!("UniversalClipboard content receiver ended: {error:#}"),
                 }
                 acceptance = Box::pin(accept_session.accept_channel(LOCAL_SERVICE));
             },
             result = jobs.join_next(), if !jobs.is_empty() => if let Some(result) = result
-                && let Err(error) = result.context("剪贴板内容任务中断").and_then(|v| v)
+                && let Err(error) = result.context("clipboard content task aborted").and_then(|v| v)
             {
-                context.session.report_phase(format!("剪贴板内容处理：{error:#}"));
+                context.session.report_phase(format!("clipboard content handler failed: {error:#}"));
             },
         }
     };
     if let Err(error) = withdraw(&context).await {
         context
             .session
-            .report_phase(format!("撤销 UniversalClipboard 服务：{error:#}"));
+            .report_phase(format!("failed to withdraw UniversalClipboard service: {error:#}"));
     }
     context.stop.send_replace(true);
     let channels = std::mem::take(&mut *context.channels.lock().unwrap());
@@ -378,7 +378,7 @@ async fn withdraw(context: &ContextData) -> Result<()> {
         .session
         .set_service("pcmanager", "universalClipboard", None)
         .await
-        .context("撤销 UniversalClipboard 服务声明")
+        .context("failed to withdraw UniversalClipboard service advertisement")
 }
 async fn with_channel(
     context: &ContextData,
@@ -388,7 +388,7 @@ async fn with_channel(
     if *stopped.borrow() {
         return Ok(None);
     }
-    context.session.report_phase("剪贴板：打开手机内容服务");
+    context.session.report_phase("clipboard: opening phone content service");
     let channel = tokio::select! {
         _ = stopped.changed() => return Ok(None),
         _ = updates.changed() => return Ok(None),

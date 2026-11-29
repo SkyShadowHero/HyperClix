@@ -70,12 +70,12 @@ impl ResourceServer {
     ) -> Result<Self> {
         let mut files = BTreeMap::new();
         for path in paths {
-            let file = File::open(&path).context("打开拖入文件")?;
+            let file = File::open(&path).context("failed to open dropped file")?;
             let metadata = file.metadata()?;
-            ensure!(metadata.is_file(), "拖入 App 当前需要普通文件");
+            ensure!(metadata.is_file(), "dropping into an app currently requires regular files");
             let name = path
                 .file_name()
-                .context("拖入文件没有名称")?
+                .context("dropped file has no filename")?
                 .to_string_lossy()
                 .into_owned();
             files.insert(
@@ -200,12 +200,12 @@ async fn serve_connection(
     tls: Arc<SslAcceptor>,
     shared: Arc<Shared>,
 ) -> Result<()> {
-    let ssl = Ssl::new(tls.context()).context("初始化 TLS 上下文")?;
-    let mut tls_stream = SslStream::new(ssl, socket).context("构建 TLS 流")?;
+    let ssl = Ssl::new(tls.context()).context("failed to initialize TLS context")?;
+    let mut tls_stream = SslStream::new(ssl, socket).context("failed to construct TLS stream")?;
     tokio::time::timeout(Duration::from_secs(30), Pin::new(&mut tls_stream).accept())
         .await
-        .context("拖入文件 TLS 握手超时")?
-        .context("拖入文件 TLS 握手")?;
+        .context("dropped-file TLS handshake timed out")?
+        .context("dropped-file TLS handshake failed")?;
 
     let io = TokioIo::new(tls_stream);
     let svc = service_fn(move |req: Request<Incoming>| {
@@ -216,7 +216,7 @@ async fn serve_connection(
         .keep_alive(false)
         .serve_connection(io, svc)
         .await
-        .context("拖入文件 HTTP/1.1 服务错误")?;
+        .context("dropped-file HTTP/1.1 server error")?;
     Ok(())
 }
 
@@ -330,7 +330,7 @@ fn stream_file_range(
             Ok(0) => {
                 let _ = tx.blocking_send(Err(io::Error::new(
                     io::ErrorKind::UnexpectedEof,
-                    "拖入文件在传输期间缩短",
+                    "dropped file was truncated during transfer",
                 )));
                 return;
             }

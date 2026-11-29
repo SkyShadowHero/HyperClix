@@ -38,18 +38,18 @@ impl SessionState {
     }
     pub fn describe(&self) -> String {
         match self {
-            Self::Idle => "空闲".into(),
-            Self::Discovering { .. } => "发现中".into(),
-            Self::Linking { kind } => format!("正在建立{}链路", kind_label(*kind)),
-            Self::PhysicalSynced => "Physical 已同步".into(),
-            Self::Authenticated => "账号认证完成".into(),
-            Self::NetworkingReady => "Networking 就绪".into(),
-            Self::Active { kind } => format!("{}链路活动", kind_label(*kind)),
+            Self::Idle => "Idle".into(),
+            Self::Discovering { .. } => "Discovering".into(),
+            Self::Linking { kind } => format!("Establishing {} link", kind_label(*kind)),
+            Self::PhysicalSynced => "Physical synced".into(),
+            Self::Authenticated => "Account authenticated".into(),
+            Self::NetworkingReady => "Networking ready".into(),
+            Self::Active { kind } => format!("{} link active", kind_label(*kind)),
             Self::Migrating { from, to } => {
-                format!("链路迁移：{} → {}", kind_label(*from), kind_label(*to))
+                format!("Migrating link: {} -> {}", kind_label(*from), kind_label(*to))
             }
-            Self::Closing { reason } => format!("关闭中：{reason}"),
-            Self::Closed => "已关闭".into(),
+            Self::Closing { reason } => format!("Closing: {reason}"),
+            Self::Closed => "Closed".into(),
         }
     }
     fn allows(&self, next: &Self) -> bool {
@@ -77,9 +77,9 @@ impl SessionState {
 
 fn kind_label(kind: LinkKind) -> &'static str {
     match kind {
-        LinkKind::Ble => "蓝牙",
-        LinkKind::Lan => "局域网",
-        LinkKind::Direct => "Wi-Fi Direct ",
+        LinkKind::Ble => "BLE",
+        LinkKind::Lan => "LAN",
+        LinkKind::Direct => "Wi-Fi Direct",
     }
 }
 

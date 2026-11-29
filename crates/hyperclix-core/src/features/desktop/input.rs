@@ -28,7 +28,7 @@ impl Screen {
             return Ok(());
         };
         if width == 0 || height == 0 {
-            bail!("尺寸必须大于 0");
+            bail!("dimensions must be greater than 0");
         }
         let cfg = self.configuration();
         let request = ScreenCommand::App {

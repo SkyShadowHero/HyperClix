@@ -47,7 +47,7 @@ impl MiShare {
         let initial_link = express::initial_link();
         let channel = tokio::select! {
             biased;
-            _ = context.cancelled() => bail!("文件任务已取消"),
+            _ = context.cancelled() => bail!("file transfer task cancelled"),
             result = self.session.open_channel_with_data(
                 TRANSFER_SERVICE,
                 crate::session::TRUST_MISHARE,
@@ -99,11 +99,11 @@ async fn send_files(
         let response = FileSendRequestResponseBody::decode(reply.body())?;
         ensure!(
             response.request_id() == 0 || response.request_id() == outgoing.request_id,
-            "手机确认了不同的互传任务"
+            "phone acknowledged a different transfer request"
         );
         ensure!(
             response.reject_reason() == 0,
-            "手机拒绝接收文件（{}）",
+            "phone rejected file transfer ({})",
             response.reject_reason()
         );
         tracing::info!(
@@ -119,10 +119,10 @@ async fn send_files(
         for (index, (info, path)) in outgoing.files.into_iter().enumerate() {
             context.check_cancel()?;
             let id = i32::try_from(index + 1)?;
-            let length = i64::try_from(info.size).context("文件大小超出 MiExpress 范围")?;
+            let length = i64::try_from(info.size).context("file size exceeds MiExpress limit")?;
             let mut source = tokio::fs::File::open(&path)
                 .await
-                .with_context(|| format!("读取文件 {}", path.display()))?;
+                .with_context(|| format!("failed to open file {}", path.display()))?;
             control
                 .send_stream(id, length, &info.name, &info.id)
                 .await?;
@@ -133,7 +133,7 @@ async fn send_files(
                 context.check_cancel()?;
                 let limit = (length - offset).min(buffer.len() as i64) as usize;
                 let read = source.read(&mut buffer[..limit]).await?;
-                ensure!(read != 0, "发送期间文件长度发生变化：{}", info.name);
+                ensure!(read != 0, "file size changed during transfer: {}", info.name);
                 data.send(mode, id, offset, &buffer[..read], context)
                     .await?;
                 offset += read as i64;
@@ -255,13 +255,13 @@ impl Control {
         let Reply::Handshake { port, lanes, key } =
             self.next(context, Instant::now() + SETUP_TIMEOUT).await?
         else {
-            bail!("手机返回的首条 MiExpress 消息不是 TCP 握手");
+            bail!("first MiExpress message from phone was not a TCP handshake");
         };
         tracing::info!(
             "[mishare send] MiExpress TCP handshake received: local={local} peer={peer}:{port} lanes={lanes}"
         );
         let sockets = tokio::select! {
-            _ = context.cancelled() => bail!("文件任务已取消"),
+            _ = context.cancelled() => bail!("file transfer task cancelled"),
             result = tokio::time::timeout(SETUP_TIMEOUT, async {
                 let mut sockets = Vec::with_capacity(lanes.into());
                 for _ in 0..lanes {
@@ -272,7 +272,7 @@ impl Control {
                     sockets.push(stream);
                 }
                 Ok::<_, std::io::Error>(sockets)
-            }) => result.context("连接 MiExpress TCP 通道超时")?.context("连接 MiExpress TCP 通道")?,
+            }) => result.context("timed out connecting MiExpress TCP channel")?.context("failed to connect MiExpress TCP channel")?,
         };
         tracing::info!("[mishare send] MiExpress TCP connected: lanes={lanes}");
         Ok(DataSockets {
@@ -292,7 +292,7 @@ impl Control {
             if let Reply::Message(message) = self.next(context, deadline).await? {
                 ensure!(
                     message.tag() as u64 == tag,
-                    "手机返回了意外的互传消息 {}，预期 {tag}",
+                    "unexpected transfer message {} from phone, expected {tag}",
                     message.tag()
                 );
                 return Ok(message);
@@ -313,11 +313,11 @@ impl Control {
                     return match mode {
                         1 => Ok(StreamMode::Ordered),
                         2 => Ok(StreamMode::Parallel),
-                        _ => bail!("手机选择了未支持的 MiExpress 文件流模式 {mode}"),
+                        _ => bail!("phone selected unsupported MiExpress stream mode {mode}"),
                     };
                 }
                 Reply::StreamEnd { id, result } if id == stream => {
-                    bail!("手机提前结束文件流 {id}（{result}）");
+                    bail!("phone ended file stream {id} early ({result})");
                 }
                 _ => {}
             }
@@ -330,7 +330,7 @@ impl Control {
             if let Reply::StreamEnd { id, result } = self.next(context, deadline).await?
                 && id == stream
             {
-                ensure!(result == 1, "手机报告文件流 {id} 失败（{result}）");
+                ensure!(result == 1, "phone reported file stream {id} failure ({result})");
                 return Ok(());
             }
         }
@@ -341,10 +341,10 @@ impl Control {
             let bytes = tokio::select! {
                 event = self.incoming.recv() => match event? {
                     ChannelEvent::Data(bytes) => bytes,
-                    ChannelEvent::Closed(reason) => bail!("MiExpress 业务通道关闭：{reason}"),
+                    ChannelEvent::Closed(reason) => bail!("MiExpress control channel closed: {reason}"),
                 },
-                _ = context.cancelled() => bail!("文件任务已取消"),
-                _ = tokio::time::sleep_until(deadline) => bail!("等待手机 MiExpress 消息超时"),
+                _ = context.cancelled() => bail!("file transfer task cancelled"),
+                _ = tokio::time::sleep_until(deadline) => bail!("timed out waiting for phone MiExpress message"),
             };
             match express::Event::decode(&bytes)? {
                 express::Event::Handshake { port, lanes, key } => {
@@ -361,7 +361,7 @@ impl Control {
                     });
                 }
                 express::Event::Streamlet { .. } => {
-                    bail!("SDK 控制通道收到意外的 MiExpress 文件块");
+                    bail!("unexpected MiExpress file chunk received on SDK control channel");
                 }
                 express::Event::StreamEnd { id, result } => {
                     return Ok(Reply::StreamEnd { id, result });
@@ -380,14 +380,14 @@ impl Control {
                     };
                     ensure!(
                         packet.len() + data.len() <= MAX_CONTROL_SIZE,
-                        "MiExpress 业务消息过大"
+                        "MiExpress control message too large"
                     );
                     packet.extend_from_slice(data);
                     if finished {
                         let message = FileSendEnvelope::decode(packet.as_slice())?;
                         ensure!(
                             !matches!(message.tag() as u64, TAG_CANCEL | TAG_CANCEL_RESPONSE),
-                            "手机取消互传"
+                            "phone cancelled transfer"
                         );
                         return Ok(Reply::Message(message));
                     }
@@ -424,9 +424,9 @@ impl DataSockets {
         };
         let socket = &mut self.sockets[index];
         tokio::select! {
-            _ = context.cancelled() => bail!("文件任务已取消"),
+            _ = context.cancelled() => bail!("file transfer task cancelled"),
             result = tokio::time::timeout(SETUP_TIMEOUT, socket.write_all(&packet)) =>
-                result.context("MiExpress TCP 写入超时")?.context("MiExpress TCP 写入"),
+                result.context("MiExpress TCP write timed out")?.context("MiExpress TCP write failed"),
         }
     }
 }

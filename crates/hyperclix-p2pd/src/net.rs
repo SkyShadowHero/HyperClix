@@ -32,16 +32,16 @@ pub(crate) fn find_tool(name: &str) -> Result<PathBuf> {
             return Ok(candidate);
         }
     }
-    bail!("未找到系统工具 {name}（已检查 /usr/sbin、/usr/bin、/sbin、/bin）")
+    bail!("system tool {name} not found (checked /usr/sbin, /usr/bin, /sbin, /bin)")
 }
 
 pub(crate) fn ensure_net_capabilities() -> Result<()> {
-    let status = fs::read_to_string("/proc/self/status").context("读取 /proc/self/status")?;
-    let eff = parse_cap_eff(&status).context("解析进程有效能力集 CapEff 失败")?;
+    let status = fs::read_to_string("/proc/self/status").context("failed to read /proc/self/status")?;
+    let eff = parse_cap_eff(&status).context("failed to parse process effective capabilities (CapEff)")?;
     let needed = (1u64 << CAP_NET_ADMIN_BIT) | (1u64 << CAP_NET_RAW_BIT);
     ensure!(
         (eff & needed) == needed,
-        "hyperclix-p2pd 需要 CAP_NET_ADMIN 与 CAP_NET_RAW 能力（当前 CapEff=0x{eff:x}）"
+        "hyperclix-p2pd requires CAP_NET_ADMIN and CAP_NET_RAW (CapEff=0x{eff:x})"
     );
     Ok(())
 }
@@ -55,10 +55,10 @@ fn parse_cap_eff(status_text: &str) -> Option<u64> {
 
 pub(crate) fn read_ifindex(vif: &str) -> Result<u32> {
     fs::read_to_string(format!("/sys/class/net/{vif}/ifindex"))
-        .with_context(|| format!("读取 {vif} ifindex"))?
+        .with_context(|| format!("failed to read ifindex for {vif}"))?
         .trim()
         .parse()
-        .context("解析 ifindex")
+        .context("failed to parse ifindex")
 }
 
 pub(crate) async fn netlink_set_link_state(
@@ -114,12 +114,12 @@ pub(crate) fn validate_params(station: &str, ssid: &str, password: &str) -> Resu
         && bytes[1..]
             .iter()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'));
-    ensure!(valid_station, "无效的无线网卡名称：{station:?}");
-    ensure!(!ssid.is_empty() && ssid.len() <= 32, "无效的 P2P SSID 长度");
+    ensure!(valid_station, "invalid wireless interface name: {station:?}");
+    ensure!(!ssid.is_empty() && ssid.len() <= 32, "invalid P2P SSID length");
     ensure!(
         (8..=64).contains(&password.len())
             && !password.bytes().any(|b| matches!(b, b'\r' | b'\n' | b'\0')),
-        "无效的 P2P WPA2 密码格式"
+        "invalid P2P WPA2 passphrase format"
     );
     Ok(())
 }
@@ -131,7 +131,7 @@ pub(crate) fn pick_vif_name() -> Result<String> {
             return Ok(name);
         }
     }
-    bail!("没有可用的 hcp2p0..7 虚拟接口槽位")
+    bail!("no available hcp2p0..7 virtual interface slot")
 }
 
 pub(crate) fn pick_vif_mac(station: &str) -> Result<[u8; 6]> {
@@ -164,8 +164,8 @@ pub(crate) fn pick_vif_mac(station: &str) -> Result<[u8; 6]> {
         }
     }
     let station_text = fs::read_to_string(format!("/sys/class/net/{station}/address"))
-        .with_context(|| format!("读取 {station} MAC 地址"))?;
-    let mut mac = parse_mac(station_text.trim()).context("解析主网卡 MAC 地址失败")?;
+        .with_context(|| format!("failed to read MAC address for {station}"))?;
+    let mut mac = parse_mac(station_text.trim()).context("failed to parse station MAC address")?;
     let orig = mac;
     mac[0] = (mac[0] | 0x02) & !0x01;
     if mac == orig || used.contains(&mac) {
@@ -198,10 +198,10 @@ pub(crate) async fn run_cmd(program: &Path, args: &[&str]) -> Result<()> {
         .args(args)
         .output()
         .await
-        .with_context(|| format!("执行 {} 失败", program.display()))?;
+        .with_context(|| format!("failed to execute {}", program.display()))?;
     ensure!(
         output.status.success(),
-        "{} {:?} 失败：{}",
+        "{} {:?} failed: {}",
         program.display(),
         args,
         String::from_utf8_lossy(&output.stderr).trim()

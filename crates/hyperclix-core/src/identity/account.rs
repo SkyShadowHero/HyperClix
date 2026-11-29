@@ -33,7 +33,7 @@ fn validate_dates(cert: &X509) -> Result<()> {
     let now = Asn1Time::days_from_now(0)?;
     ensure!(
         cert.not_before() <= now.as_ref() && cert.not_after() >= now.as_ref(),
-        "账号证书已过期或尚未生效"
+        "account certificate is expired or not yet valid"
     );
     Ok(())
 }
@@ -82,8 +82,8 @@ impl DeviceProfile {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Pc => "PC（4）",
-            Self::OtherPc => "OTHER_PC（21）",
+            Self::Pc => "PC (4)",
+            Self::OtherPc => "OTHER_PC (21)",
         }
     }
 }
@@ -101,7 +101,7 @@ impl Credentials {
     pub async fn load(directory: impl AsRef<Path>) -> Result<Self> {
         let bytes = tokio::fs::read(directory.as_ref().join("credentials.json"))
             .await
-            .context("读取账号凭据")?;
+            .context("read account credentials")?;
         Ok(serde_json::from_slice(&bytes)?)
     }
 
@@ -146,7 +146,7 @@ impl Account {
         let account = Self::load(directory).await?;
         ensure!(
             account.profile() == expected,
-            "目录中的身份为 {}，与所选 {} 不符；请切换档案或重新签发",
+            "profile in directory is {}, which does not match selected {}; switch profiles or re-issue",
             account.profile().label(),
             expected.label()
         );
@@ -159,18 +159,18 @@ impl Account {
         let credentials = Credentials::load(&directory).await?;
         ensure!(
             credentials.sid == "miconnect",
-            "设备证书需要 miconnect 账号目录"
+            "device certificate requires a miconnect account directory"
         );
         let device: serde_json::Value =
             serde_json::from_slice(&tokio::fs::read(directory.join("device.json")).await?)?;
         let device_id = required(&device, "device_id")?.to_string();
-        let device_type = device["device_type"].as_u64().context("device_type 缺失")? as u32;
+        let device_type = device["device_type"].as_u64().context("missing device_type")? as u32;
         ensure!(
             matches!(
                 device_type,
                 Self::PC_DEVICE_TYPE | Self::OTHER_PC_DEVICE_TYPE
             ),
-            "本机身份须为 PC（4）或 OTHER_PC（21）"
+            "local profile must be PC (4) or OTHER_PC (21)"
         );
         let pkey =
             PKey::private_key_from_pem(&tokio::fs::read(directory.join("device-key.pem")).await?)?;
@@ -209,12 +209,12 @@ impl Account {
     ) -> Result<String> {
         validate_dates(cert)?;
         let account_public = self.cert2.public_key()?;
-        ensure!(cert.verify(&account_public)?, "对端证书账号签名无效");
+        ensure!(cert.verify(&account_public)?, "invalid peer certificate account signature");
         let cn = cert
             .subject_name()
             .entries_by_nid(Nid::COMMONNAME)
             .next()
-            .context("对端证书缺CN")?
+            .context("peer certificate missing CN")?
             .data()
             .to_string()?;
         let parts: Vec<_> = cn.split('.').collect();
@@ -222,24 +222,24 @@ impl Account {
             (parts.len() == 4 || parts.len() == 5)
                 && parts[0] == "lyra"
                 && parts[3].parse::<u32>()? == peer_type,
-            "对端证书设备类型错误"
+            "peer certificate device type mismatch"
         );
         ensure!(
             parts[1]
                 == URL_SAFE_NO_PAD.encode(Sha256::digest(
                     format!("{}{}", parts[2], self.uid).as_bytes()
                 )),
-            "对端不是同一小米账号"
+            "peer does not belong to the same Xiaomi account"
         );
         ensure!(
             parts.len() != 5 || parts[4].parse::<u32>()? & 1 == 0,
-            "对端要求未恢复的IoT证书分支"
+            "peer requested unsupported IoT certificate branch"
         );
         let short = hex::encode_upper(URL_SAFE_NO_PAD.decode(parts[2])?);
-        ensure!(short.len() >= 8, "证书设备hash太短");
+        ensure!(short.len() >= 8, "certificate device hash is too short");
         let short = short[..8].to_owned();
         if let Some(expected) = expected_short {
-            ensure!(expected == short, "对端证书与Physical身份不一致");
+            ensure!(expected == short, "peer certificate does not match Physical identity");
         }
         Ok(short)
     }
@@ -247,7 +247,7 @@ impl Account {
     fn peer_certificate_path(&self, peer_short: &str, peer_type: u32) -> Result<PathBuf> {
         ensure!(
             peer_short.len() == 8 && peer_short.bytes().all(|byte| byte.is_ascii_hexdigit()),
-            "手机证书缓存身份无效"
+            "invalid cached phone certificate identity"
         );
         Ok(self
             .directory
@@ -281,7 +281,7 @@ impl Account {
         if result.is_err() {
             let _ = std::fs::remove_file(&temporary);
         }
-        result.context("保存已验证手机证书缓存")
+        result.context("save verified phone certificate cache")
     }
 
     pub(crate) fn load_peer_public_key(
@@ -293,11 +293,11 @@ impl Account {
         let pem = match std::fs::read(path) {
             Ok(pem) => pem,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error).context("读取手机证书缓存"),
+            Err(error) => return Err(error).context("read phone certificate cache"),
         };
-        let cert = X509::from_pem(&pem).context("解析手机证书缓存")?;
+        let cert = X509::from_pem(&pem).context("parse phone certificate cache")?;
         self.validate_peer_certificate(&cert, peer_type, Some(peer_short))
-            .context("手机证书缓存身份验证失败")?;
+            .context("cached phone certificate verification failed")?;
         Ok(Some(cert.public_key()?))
     }
 
@@ -310,19 +310,19 @@ impl Account {
             .subject_name()
             .entries_by_nid(Nid::COMMONNAME)
             .next()
-            .context("设备证书缺 CN")?
+            .context("device certificate missing CN")?
             .data()
             .to_string()?;
         ensure!(
             name == device_subject(&self.uid, &self.device_id, self.device_type),
-            "设备证书与本机身份不匹配"
+            "device certificate does not match local identity"
         );
         ensure!(
             self.cert3.public_key()?.public_eq(&self.pkey),
-            "设备证书与本机私钥不匹配"
+            "device certificate does not match local private key"
         );
         let account_public = self.cert2.public_key()?;
-        ensure!(self.cert3.verify(&account_public)?, "设备证书账号签名无效");
+        ensure!(self.cert3.verify(&account_public)?, "invalid device certificate account signature");
         Ok(())
     }
 
@@ -335,7 +335,7 @@ impl Account {
         let credentials = Credentials::load(directory).await?;
         ensure!(
             credentials.sid == "miconnect",
-            "设备登记需要 miconnect 凭据"
+            "device registration requires miconnect credentials"
         );
         let device_path = directory.join("device.json");
         if device_path.exists() {
@@ -343,10 +343,10 @@ impl Account {
                 serde_json::from_slice(&tokio::fs::read(&device_path).await?)?;
             let existing_type = existing["device_type"]
                 .as_u64()
-                .context("device_type 缺失")? as u32;
+                .context("missing device_type")? as u32;
             ensure!(
                 existing_type == profile.device_type(),
-                "该目录已登记设备类型 {existing_type}，不能直接覆写为 {}；请使用独立档案目录",
+                "directory is already registered as device type {existing_type} and cannot be overwritten with {}; use a separate profile directory",
                 profile.label()
             );
         }
@@ -374,13 +374,13 @@ impl Account {
         let device: serde_json::Value =
             serde_json::from_slice(&tokio::fs::read(&device_path).await?)?;
         let device_id = required(&device, "device_id")?;
-        let device_type = device["device_type"].as_u64().context("device_type 缺失")? as u32;
+        let device_type = device["device_type"].as_u64().context("missing device_type")? as u32;
         ensure!(
             matches!(
                 device_type,
                 Self::PC_DEVICE_TYPE | Self::OTHER_PC_DEVICE_TYPE
             ),
-            "本机身份须为 PC（4）或 OTHER_PC（21）"
+            "local profile must be PC (4) or OTHER_PC (21)"
         );
         let key_path = directory.join("device-key.pem");
         let pkey = if key_path.exists() {
@@ -491,9 +491,9 @@ impl AccountStore {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(AccountIndex::default());
             }
-            Err(err) => return Err(err).context("读取多账号索引失败"),
+            Err(err) => return Err(err).context("failed to read multi-account index"),
         };
-        serde_json::from_slice(&bytes).context("解析多账号索引 index.json 失败")
+        serde_json::from_slice(&bytes).context("failed to parse multi-account index.json")
     }
 
     fn save_index(&self, index: &AccountIndex) -> Result<()> {
@@ -517,7 +517,7 @@ impl AccountStore {
         if res.is_err() {
             let _ = std::fs::remove_file(&tmp);
         }
-        res.context("保存多账号索引失败")
+        res.context("failed to save multi-account index")
     }
 
     pub fn list(&self) -> Result<Vec<AccountRecord>> {
@@ -552,7 +552,7 @@ impl AccountStore {
             .iter()
             .find(|r| r.id == id)
             .cloned()
-            .with_context(|| format!("未找到账号记录：{id}"))?;
+            .with_context(|| format!("account record not found: {id}"))?;
         index.active_id = Some(record.id.clone());
         self.save_index(&index)?;
         Ok(record)
@@ -580,7 +580,7 @@ impl AccountStore {
     ) -> Result<AccountRecord> {
         ensure!(
             !credentials.user_id.trim().is_empty(),
-            "账号凭据缺少 user_id"
+            "account credentials missing user_id"
         );
         let id = format!("{}-{}", credentials.user_id.trim(), profile.slug());
         let target_dir = self.account_dir(&id)?;
@@ -632,7 +632,7 @@ impl AccountStore {
     pub async fn load(&self, id: &str) -> Result<(AccountRecord, Account)> {
         let record = self
             .get(id)?
-            .with_context(|| format!("未找到账号记录：{id}"))?;
+            .with_context(|| format!("account record not found: {id}"))?;
         let dir = self.account_dir(&record.id)?;
         let account = Account::load_profile(&dir, record.profile).await?;
         self.set_active(&record.id)?;
@@ -653,7 +653,7 @@ impl AccountStore {
     pub async fn register_existing(&self, id: &str) -> Result<(AccountRecord, Account)> {
         let record = self
             .get(id)?
-            .with_context(|| format!("未找到账号记录：{id}"))?;
+            .with_context(|| format!("account record not found: {id}"))?;
         let dir = self.account_dir(&record.id)?;
         let account = Account::register_profile(&dir, record.profile).await?;
         self.set_active(&record.id)?;
@@ -666,13 +666,13 @@ impl AccountStore {
         let mut index = self.load_index()?;
         let before = index.accounts.len();
         index.accounts.retain(|r| r.id != id);
-        ensure!(index.accounts.len() < before, "未找到账号记录：{id}");
+        ensure!(index.accounts.len() < before, "account record not found: {id}");
         if index.active_id.as_deref() == Some(id) {
             index.active_id = index.accounts.first().map(|r| r.id.clone());
         }
         self.save_index(&index)?;
         if dir.exists() {
-            std::fs::remove_dir_all(&dir).context("删除账号目录失败")?;
+            std::fs::remove_dir_all(&dir).context("failed to remove account directory")?;
         }
         Ok(())
     }
@@ -687,7 +687,7 @@ fn validate_account_id(id: &str) -> Result<()> {
             && id
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')),
-        "无效的账号标识：{id}"
+        "invalid account id: {id}"
     );
     Ok(())
 }

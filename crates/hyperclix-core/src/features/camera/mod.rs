@@ -92,7 +92,7 @@ impl CameraPreview {
                     if let Some(task) = incoming.take() {
                         task.abort();
                     }
-                    return Err(error.context("重建手机相机命令通道失败"));
+                    return Err(error.context("failed to rebuild phone camera command channel"));
                 }
             }
             if was_opened {
@@ -148,7 +148,7 @@ impl CameraPreview {
                     opened = retried_open;
                     retried
                 }
-                Err(error) => Err(error.context("手机相机重新关联失败")),
+                Err(error) => Err(error.context("failed to reassociate phone camera")),
             };
         }
         match result {

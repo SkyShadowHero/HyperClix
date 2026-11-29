@@ -121,21 +121,21 @@ pub enum Event<'a> {
 impl<'a> Event<'a> {
     pub fn decode(data: &'a [u8]) -> Result<Self> {
         let root = fields(data)?;
-        let (root_type, payload) = *root.get(&ROOT).context("MiExpress 缺少外层 TLV")?;
+        let (root_type, payload) = *root.get(&ROOT).context("MiExpress missing root TLV")?;
         ensure!(
             root_type == ONE_OF && payload.len() >= 2,
-            "MiExpress 外层 TLV 无效"
+            "invalid MiExpress root TLV"
         );
         let kind = u16::from_be_bytes(payload[..2].try_into()?);
         let groups = fields(&payload[2..])?;
-        let (group_type, group) = *groups.get(&kind).context("MiExpress 缺少消息分组")?;
-        ensure!(group_type == STRUCT, "MiExpress 消息分组无效");
+        let (group_type, group) = *groups.get(&kind).context("MiExpress missing message group")?;
+        ensure!(group_type == STRUCT, "invalid MiExpress message group");
         let values = fields(group)?;
         let get = |tag| {
             values
                 .get(&tag)
                 .map(|(_, data)| *data)
-                .with_context(|| format!("MiExpress 消息 {kind} 缺少字段 {tag}"))
+                .with_context(|| format!("MiExpress message {kind} missing field {tag}"))
         };
         let int = |tag| -> Result<i32> {
             let data = get(tag)?;
@@ -143,25 +143,25 @@ impl<'a> Event<'a> {
                 return Ok(i8::from_be_bytes([*byte]).into());
             }
             Ok(i32::from_be_bytes(
-                data.try_into().context("MiExpress 整数字段长度错误")?,
+                data.try_into().context("invalid MiExpress int field length")?,
             ))
         };
         let long = |tag| -> Result<i64> {
             Ok(i64::from_be_bytes(
                 get(tag)?
                     .try_into()
-                    .context("MiExpress 长整数字段长度错误")?,
+                    .context("invalid MiExpress long field length")?,
             ))
         };
         Ok(match kind {
             HANDSHAKE => {
-                let port = u16::try_from(int(3)?).context("MiExpress TCP 端口无效")?;
-                let lanes = u8::try_from(int(5)?).context("MiExpress TCP 连接数无效")?;
+                let port = u16::try_from(int(3)?).context("invalid MiExpress TCP port")?;
+                let lanes = u8::try_from(int(5)?).context("invalid MiExpress TCP lane count")?;
                 ensure!(
                     port != 0 && (1..=32).contains(&lanes),
-                    "MiExpress TCP 握手参数无效"
+                    "invalid MiExpress TCP handshake parameters"
                 );
-                let key = get(4)?.try_into().context("MiExpress TCP 密钥长度错误")?;
+                let key = get(4)?.try_into().context("invalid MiExpress TCP key length")?;
                 Self::Handshake { port, lanes, key }
             }
             BYTES => Self::Bytes {
@@ -184,8 +184,8 @@ impl<'a> Event<'a> {
             },
             STREAMLET => Self::Streamlet {
                 id: int(1)?,
-                offset: u64::try_from(long(2)?).context("MiExpress 文件偏移无效")?,
-                size: usize::try_from(int(3)?).context("MiExpress 文件流提前结束")?,
+                offset: u64::try_from(long(2)?).context("invalid MiExpress file offset")?,
+                size: usize::try_from(int(3)?).context("MiExpress file stream ended early")?,
             },
             _ => Self::Other(kind),
         })
@@ -199,7 +199,7 @@ pub struct FileChunk {
 }
 
 pub fn decode_tcp(key: &[u8; 16], body: &[u8]) -> Result<FileChunk> {
-    ensure!(body.len() >= 30, "MiExpress TCP 加密包不完整");
+    ensure!(body.len() >= 30, "incomplete MiExpress encrypted TCP packet");
     let mut plaintext = decrypt_aead(
         Cipher::aes_128_gcm(),
         key,
@@ -208,16 +208,16 @@ pub fn decode_tcp(key: &[u8; 16], body: &[u8]) -> Result<FileChunk> {
         &body[28..],
         &body[12..28],
     )
-    .context("MiExpress TCP 包认证失败")?;
+    .context("MiExpress TCP packet authentication failed")?;
     let tail = plaintext.len() - 2;
     let metadata_size = u16::from_be_bytes(plaintext[tail..].try_into()?) as usize;
     let data_size = tail
         .checked_sub(metadata_size)
-        .context("MiExpress 文件块元数据超出包长")?;
+        .context("MiExpress chunk metadata exceeds packet length")?;
     let Event::Streamlet { id, offset, size } = Event::decode(&plaintext[data_size..tail])? else {
-        bail!("MiExpress TCP 包缺少文件块元数据");
+        bail!("MiExpress TCP packet missing chunk metadata");
     };
-    ensure!(size == data_size, "MiExpress 文件块长度不一致");
+    ensure!(size == data_size, "MiExpress chunk size mismatch");
     plaintext.truncate(data_size);
     Ok(FileChunk {
         id,
@@ -285,13 +285,13 @@ fn fields(mut data: &[u8]) -> Result<BTreeMap<u16, (u16, &[u8])>> {
     let mut result = BTreeMap::new();
     while !data.is_empty() {
         let Some((header, tail)) = data.split_at_checked(8) else {
-            bail!("MiExpress TLV 包头不完整");
+            bail!("incomplete MiExpress TLV header");
         };
         let kind = u16::from_be_bytes(header[..2].try_into()?);
         let tag = u16::from_be_bytes(header[2..4].try_into()?);
         let size = u32::from_be_bytes(header[4..8].try_into()?) as usize;
         let Some((value, next)) = tail.split_at_checked(size) else {
-            bail!("MiExpress TLV 正文不完整");
+            bail!("incomplete MiExpress TLV body");
         };
         result.insert(tag, (kind, value));
         data = next;

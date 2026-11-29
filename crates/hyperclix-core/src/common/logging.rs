@@ -44,7 +44,7 @@ fn normalize_level(raw: &str) -> anyhow::Result<&'static str> {
         "info" => Ok("info"),
         "debug" => Ok("debug"),
         "trace" => Ok("trace"),
-        other => bail!("不支持的日志等级：{other}"),
+        other => bail!("unsupported log level: {other}"),
     }
 }
 
@@ -143,7 +143,7 @@ pub fn init_with_sink(
     }
     let directory = directory.as_ref();
     fs::create_dir_all(directory)
-        .with_context(|| format!("创建日志目录 {}", directory.display()))?;
+        .with_context(|| format!("create log directory {}", directory.display()))?;
     prune(directory, "app-", APP_KEEP);
 
     let pid = std::process::id();
@@ -158,7 +158,7 @@ pub fn init_with_sink(
         .append(true)
         .mode(0o600)
         .open(&app_path)
-        .with_context(|| format!("创建应用日志 {}", app_path.display()))?;
+        .with_context(|| format!("create app log {}", app_path.display()))?;
     let writer = tracing_appender::rolling::never(directory, app_path.file_name().unwrap());
     let (filter, level_label) = initial_level_from_env();
     let (filter_layer, reload_handle) = reload::Layer::new(filter);
@@ -182,7 +182,7 @@ pub fn init_with_sink(
         .with(console)
         .with(live)
         .try_init()
-        .context("初始化 tracing 日志")?;
+        .context("initialize tracing logger")?;
 
     let _ = RELOAD.set(reload_handle);
     let _ = LEVEL.set(Mutex::new(level_label));
@@ -206,10 +206,10 @@ pub fn current_level() -> String {
 
 pub fn set_level(level: &str) -> anyhow::Result<String> {
     let normalized = normalize_level(level)?;
-    let handle = RELOAD.get().context("日志系统尚未初始化")?;
+    let handle = RELOAD.get().context("logging system is not initialized")?;
     handle
         .reload(build_filter(normalized))
-        .context("切换日志等级失败")?;
+        .context("failed to switch log level")?;
     if let Some(slot) = LEVEL.get()
         && let Ok(mut guard) = slot.lock()
     {

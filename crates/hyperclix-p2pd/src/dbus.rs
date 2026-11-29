@@ -167,7 +167,7 @@ impl P2pService {
             in_flight.disarm();
             self.activity.notify_waiters();
             return Err(fdo::Error::Failed(
-                "调用方已断开，已清理临时 P2P 网卡".into(),
+                "caller disconnected; cleaned up temporary P2P interface".into(),
             ));
         }
         in_flight.disarm();
@@ -213,12 +213,12 @@ impl P2pService {
 pub(crate) async fn run(idle_timeout_secs: u64) -> Result<()> {
     ensure_net_capabilities()?;
 
-    let (nl_conn, nl_handle, _) = rtnetlink::new_connection().context("打开 rtnetlink 套接字")?;
+    let (nl_conn, nl_handle, _) = rtnetlink::new_connection().context("failed to open rtnetlink socket")?;
     tokio::spawn(nl_conn);
 
     let bus = Connection::system()
         .await
-        .context("连接 System D-Bus 失败")?;
+        .context("failed to connect to System D-Bus")?;
     let state = Arc::new(Mutex::new(DaemonState {
         leases: BTreeMap::new(),
         in_flight_joins: HashMap::new(),
@@ -243,10 +243,10 @@ pub(crate) async fn run(idle_timeout_secs: u64) -> Result<()> {
     bus.object_server()
         .at(P2P_OBJECT_PATH, service)
         .await
-        .context("注册 D-Bus 对象失败")?;
+        .context("failed to register D-Bus object")?;
     bus.request_name(P2P_BUS_NAME)
         .await
-        .with_context(|| format!("申请 System D-Bus 名称 {P2P_BUS_NAME} 失败"))?;
+        .with_context(|| format!("failed to acquire System D-Bus name {P2P_BUS_NAME}"))?;
 
     let watcher = spawn_owner_watcher(state.clone(), activity.clone(), owner_stream);
 
@@ -358,7 +358,7 @@ async fn check_polkit(bus: &Connection, sender: &str) -> Result<()> {
         "org.freedesktop.PolicyKit1.Authority",
     )
     .await
-    .context("连接 Polkit Authority 失败")?;
+    .context("failed to connect to Polkit Authority")?;
     let mut subject_details: HashMap<&str, Value<'_>> = HashMap::new();
     subject_details.insert("name", Value::from(sender));
     let subject = ("system-bus-name", subject_details);
@@ -370,10 +370,10 @@ async fn check_polkit(bus: &Connection, sender: &str) -> Result<()> {
             &(subject, P2P_POLKIT_ACTION, details, flags, ""),
         )
         .await
-        .context("调用 Polkit CheckAuthorization 失败")?;
+        .context("Polkit CheckAuthorization call failed")?;
     ensure!(
         is_authorized,
-        "Polkit 拒绝操作 {P2P_POLKIT_ACTION}（仅允许本机活跃桌面用户授权）"
+        "Polkit denied action {P2P_POLKIT_ACTION} (active local desktop session required)"
     );
     Ok(())
 }

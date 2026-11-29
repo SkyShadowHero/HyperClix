@@ -62,7 +62,7 @@ pub fn probe_wifi_concurrency(wifi_interfaces: &[String]) -> WifiConcurrencyInfo
             max_managed_concurrent: 0,
             max_channels: 0,
             supports_concurrent_p2p: false,
-            detail: "未检测到无线网卡，仅支持局域网 (OTHER_PC 21)".into(),
+            detail: "No wireless adapter detected; LAN only (OTHER_PC 21)".into(),
         };
     }
 
@@ -80,7 +80,7 @@ pub fn probe_wifi_concurrency(wifi_interfaces: &[String]) -> WifiConcurrencyInfo
                 max_channels: 1,
                 supports_concurrent_p2p: false,
                 detail: format!(
-                    "{} · 无法读取网卡硬件并发能力（{err}），建议选用 OTHER_PC (21)",
+                    "{} · Failed to query hardware concurrency ({err}); OTHER_PC (21) recommended",
                     wifi_interfaces.join(", ")
                 ),
             };
@@ -119,13 +119,13 @@ pub fn probe_wifi_concurrency(wifi_interfaces: &[String]) -> WifiConcurrencyInfo
     let ifaces = wifi_interfaces.join(", ");
     let detail = if supports_concurrent_p2p {
         format!(
-            "{ifaces} · 支持 {m} 路 managed 并发（最多 {c} 信道，支持 PC 并发 P2P）",
+            "{ifaces} · Supports {m} concurrent managed interfaces (up to {c} channels, PC concurrent P2P supported)",
             m = best.max_managed,
             c = best.max_channels.max(1)
         )
     } else {
         format!(
-            "{ifaces} · 硬件仅支持 {m} 个 managed 接口，请使用 OTHER_PC (21) 保障小米互传",
+            "{ifaces} · Hardware supports only {m} managed interface(s); use OTHER_PC (21) for MiShare compatibility",
             m = best.max_managed.max(1)
         )
     };

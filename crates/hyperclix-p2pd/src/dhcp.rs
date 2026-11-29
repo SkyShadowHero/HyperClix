@@ -26,7 +26,7 @@ pub(crate) fn dhcpv4_acquire(vif: &str, mac: [u8; 6], timeout: Duration) -> Resu
     };
     ensure!(
         raw_fd >= 0,
-        "创建 DHCPv4 AF_PACKET 套接字失败：{}",
+        "failed to create DHCPv4 AF_PACKET socket: {}",
         io::Error::last_os_error()
     );
     let fd = unsafe { OwnedFd::from_raw_fd(raw_fd) };
@@ -44,7 +44,7 @@ pub(crate) fn dhcpv4_acquire(vif: &str, mac: [u8; 6], timeout: Duration) -> Resu
     };
     ensure!(
         bound == 0,
-        "绑定 DHCPv4 套接字到 {vif} 失败：{}",
+        "failed to bind DHCPv4 socket to {vif}: {}",
         io::Error::last_os_error()
     );
 
@@ -82,7 +82,7 @@ pub(crate) fn dhcpv4_acquire(vif: &str, mac: [u8; 6], timeout: Duration) -> Resu
         MessageType::Offer,
         deadline,
     )
-    .context("等待手机 P2P DHCP OFFER")?;
+    .context("waiting for phone P2P DHCP OFFER")?;
 
     let request = build_dhcp_ipv4_packet(
         xid,
@@ -100,7 +100,7 @@ pub(crate) fn dhcpv4_acquire(vif: &str, mac: [u8; 6], timeout: Duration) -> Resu
         MessageType::Ack,
         deadline,
     )
-    .context("等待手机 P2P DHCP ACK")?;
+    .context("waiting for phone P2P DHCP ACK")?;
 
     let mask = ack
         .subnet_mask
@@ -142,7 +142,7 @@ fn dhcp_exchange(
             };
             ensure!(
                 sent >= 0,
-                "发送 DHCPv4 请求失败：{}",
+                "failed to send DHCPv4 request: {}",
                 io::Error::last_os_error()
             );
             next_send = Instant::now() + Duration::from_millis(1200);
@@ -156,7 +156,7 @@ fn dhcp_exchange(
             return Ok(reply);
         }
     }
-    bail!("DHCPv4 握手超时（msg_type={expected_msg_type:?}）")
+    bail!("DHCPv4 handshake timed out (msg_type={expected_msg_type:?})")
 }
 
 fn build_dhcp_ipv4_packet(
@@ -187,7 +187,7 @@ fn build_dhcp_ipv4_packet(
         OptionCode::SubnetMask,
     ]));
 
-    let mut bootp = msg.to_vec().context("编码 DHCPv4 报文失败")?;
+    let mut bootp = msg.to_vec().context("failed to encode DHCPv4 message")?;
     if bootp.len() < 300 {
         bootp.resize(300, 0);
     }
@@ -196,7 +196,7 @@ fn build_dhcp_ipv4_packet(
     let mut packet = Vec::with_capacity(builder.size(bootp.len()));
     builder
         .write(&mut packet, &bootp)
-        .context("封装 DHCPv4 IPv4/UDP 报文失败")?;
+        .context("failed to encapsulate DHCPv4 IPv4/UDP packet")?;
     Ok(packet)
 }
 

@@ -91,11 +91,11 @@ impl TransferTask {
         loop {
             match state.borrow().clone() {
                 TransferEvent::Complete(summary) => return Ok(summary),
-                TransferEvent::Cancelled => bail!("文件传输已取消"),
+                TransferEvent::Cancelled => bail!("file transfer cancelled"),
                 TransferEvent::Failed(error) => bail!("{error}"),
                 _ => {}
             }
-            state.changed().await.context("文件传输任务已退出")?;
+            state.changed().await.context("file transfer task exited")?;
         }
     }
 }
@@ -122,7 +122,7 @@ impl MiShare {
                     this.session.link_kind(),
                     Some(crate::LinkKind::Lan | crate::LinkKind::Direct)
                 ),
-                "小米互传需要局域网或 Wi-Fi Direct 链路"
+                "MiShare requires a LAN or Wi-Fi Direct link"
             );
             this.send_express(paths, &context).await
         })
@@ -204,7 +204,7 @@ impl TaskContext {
         let _ = self.events.send(event);
     }
     fn check_cancel(&self) -> Result<()> {
-        ensure!(!*self.cancel.borrow(), "文件任务已取消");
+        ensure!(!*self.cancel.borrow(), "file transfer task cancelled");
         Ok(())
     }
     async fn cancelled(&self) {
@@ -219,8 +219,8 @@ impl TaskContext {
 async fn file_info(path: &Path, context: &TaskContext) -> Result<FileInfo> {
     let metadata = tokio::fs::metadata(path)
         .await
-        .with_context(|| format!("读取文件 {}", path.display()))?;
-    ensure!(metadata.is_file(), "请选择普通文件：{}", path.display());
+        .with_context(|| format!("failed to stat file {}", path.display()))?;
+    ensure!(metadata.is_file(), "expected a regular file: {}", path.display());
     let mut source = tokio::fs::File::open(path).await?;
     let mut hash = Sha256::new();
     let mut buffer = vec![0; 1024 * 1024];
@@ -234,7 +234,7 @@ async fn file_info(path: &Path, context: &TaskContext) -> Result<FileInfo> {
     }
     let name = path
         .file_name()
-        .context("文件名为空")?
+        .context("filename is empty")?
         .to_string_lossy()
         .into_owned();
     let mime_type = match path
@@ -313,7 +313,7 @@ async fn prepare_outgoing(
     device_name: &str,
     context: &TaskContext,
 ) -> Result<Outgoing> {
-    ensure!(!files.is_empty(), "请选择要发送的文件");
+    ensure!(!files.is_empty(), "no files selected to send");
     let request_id = (rand::random::<u32>() & 0x7fff_ffff).max(1) as i32;
     let job_id = Uuid::new_v4().to_string();
     let mut infos = Vec::with_capacity(files.len());

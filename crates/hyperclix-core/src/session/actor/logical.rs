@@ -30,7 +30,7 @@ impl PhysicalActor {
         timeout: Duration,
         reply: Option<oneshot::Sender<Result<Channel>>>,
     ) -> Result<u32> {
-        let local = self.allocate_local().context("并行逻辑通道数量已满")?;
+        let local = self.allocate_local().context("concurrent logical channel limit reached")?;
         let full = random_id();
         let auth = Auth::client(self.session.account(), self.peer_type)?;
         let timeout_ms = timeout.as_millis() as u64;
@@ -110,8 +110,8 @@ impl PhysicalActor {
         request: ServiceRequest,
         upgrade_query: Option<Vec<u8>>,
     ) -> Result<bool> {
-        ensure!(c.auth.complete(), "拒绝认证未完成的业务请求");
-        ensure!(request.service() == c.service, "逻辑服务名发生变化");
+        ensure!(c.auth.complete(), "rejected service request before authentication completed");
+        ensure!(request.service() == c.service, "logical service name changed");
         if c.service_responded {
             // The phone retransmits the same ServiceRequest when its ACK was
             // delayed. Re-send the cached acceptance (including any pending
@@ -143,13 +143,13 @@ impl PhysicalActor {
         {
             c.quick_peer_port = Some(quick);
             self.phase(&format!(
-                "入站快速建链携带 SDK 端口请求：full={} service={}",
+                "inbound QuickConnect included SDK port request: full={} service={}",
                 c.full, c.service
             ));
         }
         c.service_responded = true;
         self.phase(&format!(
-            "入站 Logical 已接受：full={} service={} medium={:?} upgrade_query={}，等待 ACK",
+            "inbound Logical accepted: full={} service={} medium={:?} upgrade_query={}, awaiting ACK",
             c.full,
             c.service,
             request.medium,
@@ -199,7 +199,7 @@ impl PhysicalActor {
                 c.upgrade = UpgradeState::Client { query };
                 c.phase = 3;
                 self.phase(&format!(
-                    "入站 P2P 请求已回复 SERVER_QUERY(GC-only) full={} service={}，等待手机 GO 返回 SERVER_AVAILABLE",
+                    "replied SERVER_QUERY(GC-only) to inbound P2P request full={} service={}, awaiting SERVER_AVAILABLE from phone GO",
                     c.full, c.service
                 ));
                 return Ok(true);
@@ -225,7 +225,7 @@ impl PhysicalActor {
                     self.reelect_network_full();
                 }
                 self.phase(
-                    "入站 BLE 业务请求 P2P 升级，但当前未启用 P2P GC 能力，已拒绝该升级通道",
+                    "inbound BLE service requested P2P upgrade, but P2P GC capability is disabled; rejected upgrade channel",
                 );
                 return Ok(false);
             } else {
@@ -237,7 +237,7 @@ impl PhysicalActor {
                     },
                     true,
                 )?;
-                self.phase("入站业务请求 P2P 链路提升，但当前未启用 P2P 能力");
+                self.phase("inbound service requested P2P link upgrade, but P2P capability is disabled");
             }
         } else {
             self.send_inner(
@@ -273,13 +273,13 @@ impl PhysicalActor {
                 &sdk::wrap(c.peer_local, &c.auth.encrypt(&reply.encode())?),
             )?;
             self.phase(&format!(
-                "入站 SDK 端口重复请求，沿用 full={} service={} port={port}",
+                "duplicate inbound SDK port request, reusing full={} service={} port={port}",
                 c.full, c.service
             ));
             return Ok(());
         }
         c.trans_key = key.to_vec();
-        ensure!(c.trans_key.len() == 32, "PeerPort密钥长度错误");
+        ensure!(c.trans_key.len() == 32, "invalid PeerPort key length");
         let (local_ip, _) = self.route_for(c.physical);
         let socket = UdpSocket::bind((local_ip, 0)).await?;
         let port = socket.local_addr()?.port();
@@ -350,7 +350,7 @@ impl PhysicalActor {
             &sdk::wrap(c.peer_local, &c.auth.encrypt(&reply.encode())?),
         )?;
         self.phase(&format!(
-            "入站 SDK 端口已响应：full={} service={} port={port}，等待关联",
+            "responded to inbound SDK port request: full={} service={} port={port}, awaiting association",
             c.full, c.service
         ));
         Ok(())
@@ -399,7 +399,7 @@ impl PhysicalActor {
         if !id.is_empty() {
             ensure!(
                 id.len() >= 8 && id.is_ascii(),
-                "手机 Networking DeviceInfo.f3 不是有效的公共设备 ID"
+                "phone Networking DeviceInfo.f3 is not a valid public device ID"
             );
             *self.session.inner.peer_short.lock().unwrap() = id[..8].to_owned();
         }
@@ -435,7 +435,7 @@ impl PhysicalActor {
             own.region = Some(region.clone());
             self.replace_own_device(own);
             *self.session.inner.region.lock().unwrap() = region.clone();
-            self.phase(&format!("Networking：协议区域沿用已认证手机声明 {region}"));
+            self.phase(&format!("Networking: adopting protocol region {region} from authenticated phone"));
         }
         Ok(learn_region)
     }

@@ -248,7 +248,7 @@ impl PhysicalActor {
 
 impl PhysicalActor {
     pub(super) async fn run(mut self) -> Result<()> {
-        self.phase("Physical 设备握手");
+        self.phase("Physical device handshake");
         self.transport.queue(
             &physical_sync(
                 self.session.account(),
@@ -279,13 +279,13 @@ impl PhysicalActor {
                                 self.retire_primary().await?;
                                 continue;
                             }
-                            anyhow::bail!("Physical链路超时：对端已离线");
+                            anyhow::bail!("Physical link timed out: peer offline");
                         }
                         if let Some(upgrade) = &self.upgrade
                             && (Instant::now() >= upgrade.deadline || upgrade.reply.is_closed())
                         {
                             let full = upgrade.full;
-                            self.fail_upgrade(full, "P2P Physical附着超时或已取消".into());
+                            self.fail_upgrade(full, "P2P Physical attachment timed out or cancelled".into());
                         }
                         if self.secondary_ready
                             && let Some(secondary) = &self.secondary
@@ -295,9 +295,9 @@ impl PhysicalActor {
                             if self.transport.is_active()
                                 && self.transport.kind() == crate::session::LinkKind::Lan
                             {
-                                self.retire_secondary("P2P Physical链路超时").await?;
+                                self.retire_secondary("P2P Physical link timed out").await?;
                             } else {
-                                anyhow::bail!("P2P Physical链路超时");
+                                anyhow::bail!("P2P Physical link timed out");
                             }
                         }
                         if self.closing.is_none() && last_heartbeat.elapsed() >= Duration::from_secs(10) {
@@ -333,7 +333,7 @@ impl PhysicalActor {
                     message = self.transport.recv() => match message {
                         Ok(message) => self.receive(&message, 0).await?,
                         Err(error) if self.physical_close_eof(&error) => {
-                            self.phase("Physical关闭已协商，传输结束");
+                            self.phase("Physical close negotiated, transport ended");
                             break;
                         }
                         Err(error) if self.secondary_ready && self.physical_active(1) => {
@@ -355,14 +355,14 @@ impl PhysicalActor {
                         };
                         if let Err(error) = result {
                             if self.physical_close_eof(&error) {
-                                self.phase("Physical关闭已协商，传输结束");
+                                self.phase("Physical close negotiated, transport ended");
                                 break;
                             }
                             if let Some(upgrade) = &self.upgrade {
                                 let full = upgrade.full;
                                 self.fail_upgrade(full, error.to_string());
                             } else if self.transport.is_active() {
-                                self.retire_secondary(&format!("次级 Physical 结束：{error}")).await?;
+                                self.retire_secondary(&format!("secondary Physical ended: {error}")).await?;
                             } else {
                                 return Err(error);
                             }
@@ -381,7 +381,7 @@ impl PhysicalActor {
                 ensure!(
                     self.transport.is_active()
                         || self.secondary.as_ref().is_some_and(|link| link.is_active()),
-                    "没有可用的Physical链路"
+                    "no available Physical link"
                 );
                 self.flush().await?;
             }
@@ -390,7 +390,7 @@ impl PhysicalActor {
         .await;
         for connection in self.connections.values_mut() {
             if let Some(channel) = &connection.channel {
-                channel.notify_closed("连接已关闭".into());
+                channel.notify_closed("connection closed".into());
                 let _ = channel.inner.commands.send(MediaCommand::Stop).await;
             }
             if let Some(reply) = connection.reply.take() {
@@ -399,7 +399,7 @@ impl PhysicalActor {
                         .as_ref()
                         .err()
                         .map(ToString::to_string)
-                        .unwrap_or_else(|| "连接已关闭".into())
+                        .unwrap_or_else(|| "connection closed".into())
                 )));
             }
         }
@@ -409,13 +409,13 @@ impl PhysicalActor {
                     .as_ref()
                     .err()
                     .map(ToString::to_string)
-                    .unwrap_or_else(|| "连接已关闭".into())
+                    .unwrap_or_else(|| "connection closed".into())
             )));
         }
         if let Some(upgrade) = self.upgrade.take() {
             let _ = upgrade
                 .reply
-                .send(Err(anyhow::anyhow!("会话已关闭，链路升级结束")));
+                .send(Err(anyhow::anyhow!("session closed, link upgrade terminated")));
         }
         let closed = self.transport.close().await;
         let secondary_closed = if let Some(secondary) = self.secondary.take() {
@@ -440,7 +440,7 @@ impl PhysicalActor {
                 .as_ref()
                 .err()
                 .map(ToString::to_string)
-                .unwrap_or_else(|| "已断开".into()),
+                .unwrap_or_else(|| "disconnected".into()),
         ));
         outcome
     }

@@ -39,10 +39,10 @@ impl UpgradeClient {
         timeout: Duration,
         mut cancelled: watch::Receiver<bool>,
     ) -> Result<()> {
-        ensure!(!*cancelled.borrow(), "连接已取消");
+        ensure!(!*cancelled.borrow(), "connection cancelled");
         if target == UpgradeTarget::Lan {
             bail!(
-                "手机不支持 SERVER_QUERY(medium=LAN) 升链；BLE → 局域网请改用 Session::connect_ble_to_lan"
+                "phone does not support SERVER_QUERY(medium=LAN) upgrade; use Session::connect_ble_to_lan for BLE to LAN"
             );
         }
         let deadline = tokio::time::Instant::now() + timeout;
@@ -52,7 +52,7 @@ impl UpgradeClient {
             biased;
             _ = wait_cancelled(&mut cancelled) => {
                 let _ = session.cancel_active_link_upgrade().await;
-                bail!("连接已取消");
+                bail!("connection cancelled");
             }
             result = session.begin_link_upgrade(
                 &query,
@@ -67,7 +67,7 @@ impl UpgradeClient {
         };
         if *cancelled.borrow() {
             let _ = session.cancel_link_upgrade(logical_id).await;
-            bail!("连接已取消");
+            bail!("connection cancelled");
         }
         tracing::info!(
             "[nearby] session={} upgrade server query sent: target={target:?} full={logical_id}",
@@ -75,7 +75,7 @@ impl UpgradeClient {
         );
         let offer = tokio::select! {
             biased;
-            _ = wait_cancelled(&mut cancelled) => Err(anyhow::anyhow!("连接已取消")),
+            _ = wait_cancelled(&mut cancelled) => Err(anyhow::anyhow!("connection cancelled")),
             result = tokio::time::timeout_at(deadline, async {
                 loop {
                     match events.recv().await {
@@ -93,10 +93,10 @@ impl UpgradeClient {
                         Ok(SessionEvent::LinkUpgradeFailed { full, reason })
                             if full == logical_id =>
                         {
-                            bail!("P2P 协商失败：{reason}");
+                            bail!("P2P negotiation failed: {reason}");
                         }
                         Ok(SessionEvent::Disconnected(reason)) => {
-                            bail!("连接已断开：{reason}");
+                            bail!("connection disconnected: {reason}");
                         }
                         Err(broadcast::error::RecvError::Lagged(skipped)) => {
                             tracing::warn!(
@@ -106,13 +106,13 @@ impl UpgradeClient {
                             continue;
                         }
                         Err(broadcast::error::RecvError::Closed) => {
-                            bail!("会话事件流已关闭");
+                            bail!("session event stream closed");
                         }
                         Ok(_) => {}
                     }
                 }
             }) => result
-                .context("等待手机 P2P 服务配置超时")
+                .context("timed out waiting for phone P2P service config")
                 .and_then(|result| result),
         };
 
@@ -207,7 +207,7 @@ impl UpgradeClient {
     ) -> Result<()> {
         if *cancelled.borrow() {
             let _ = session.cancel_link_upgrade(logical_id).await;
-            bail!("连接已取消");
+            bail!("connection cancelled");
         }
         let introduction = self.introduction(session.account().short_id().as_bytes(), &group);
         let endpoint = group.endpoint;
@@ -222,14 +222,14 @@ impl UpgradeClient {
             loop {
                 tokio::select! {
                     biased;
-                    _ = wait_cancelled(&mut cancelled) => bail!("连接已取消"),
+                    _ = wait_cancelled(&mut cancelled) => bail!("connection cancelled"),
                     result = &mut joining => return result,
                     event = events.recv() => match event {
                         Ok(SessionEvent::LinkUpgradeFailed { full, reason }) if full == logical_id => {
-                            bail!("P2P 入组期间手机结束升级：{reason}");
+                            bail!("phone terminated upgrade while joining P2P group: {reason}");
                         }
                         Ok(SessionEvent::Disconnected(reason)) => {
-                            bail!("P2P 入组期间连接已结束：{reason}");
+                            bail!("connection ended while joining P2P group: {reason}");
                         }
                         Err(broadcast::error::RecvError::Lagged(skipped)) => {
                             tracing::warn!(
@@ -239,7 +239,7 @@ impl UpgradeClient {
                             continue;
                         }
                         Err(broadcast::error::RecvError::Closed) => {
-                            bail!("P2P 入组期间会话事件流已关闭");
+                            bail!("session event stream closed while joining P2P group");
                         }
                         Ok(_) => {}
                     },
@@ -247,7 +247,7 @@ impl UpgradeClient {
             }
         })
         .await
-        .context("等待 P2P 入组超时")
+        .context("timed out waiting to join P2P group")
         .and_then(|result| result);
 
         let (direct_group, local_ip) = match joined {
@@ -264,12 +264,12 @@ impl UpgradeClient {
             if let Some(group) = direct_group {
                 let _ = group.close().await;
             }
-            bail!("连接已取消");
+            bail!("connection cancelled");
         }
 
         let socket = match UdpSocket::bind((local_ip, 0))
             .await
-            .context("绑定次级 KCP 本地端口")
+            .context("bind secondary KCP local port")
         {
             Ok(socket) => Arc::new(socket),
             Err(error) => {
@@ -291,7 +291,7 @@ impl UpgradeClient {
                 if let Some(group) = direct_group {
                     let _ = group.close().await;
                 }
-                let err = anyhow::Error::new(error).context("读取次级 KCP 本地端口");
+                let err = anyhow::Error::new(error).context("read secondary KCP local port");
                 session.report_failure("link-attach", format!("{err:#}"));
                 return Err(err);
             }
@@ -302,7 +302,7 @@ impl UpgradeClient {
             if let Some(group) = direct_group {
                 let _ = group.close().await;
             }
-            bail!("连接已取消");
+            bail!("connection cancelled");
         }
 
         let result = tokio::select! {
@@ -324,9 +324,9 @@ impl UpgradeClient {
                     timeout: deadline.saturating_duration_since(tokio::time::Instant::now()),
                 }),
             ) => res
-                .context("等待次级链路认证及就绪超时")
+                .context("timed out waiting for secondary link authentication and readiness")
                 .and_then(|result| result),
-            _ = wait_cancelled(&mut cancelled) => Err(anyhow::anyhow!("连接已取消")),
+            _ = wait_cancelled(&mut cancelled) => Err(anyhow::anyhow!("connection cancelled")),
         };
 
         match result {

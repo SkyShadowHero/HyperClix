@@ -93,7 +93,7 @@ pub fn server_info(sdk_id: u32) -> Vec<u8> {
 /// Encrypt one SDK media payload.
 pub fn encrypt(key: &[u8], plain: &[u8]) -> Result<Vec<u8>> {
     let encrypted = crate::aes_encrypt(key, plain)?;
-    ensure!(encrypted.len() + 8 <= u16::MAX as usize, "SDK单帧过大");
+    ensure!(encrypted.len() + 8 <= u16::MAX as usize, "SDK frame exceeds maximum size");
     let mut out = BytesMut::with_capacity(8 + encrypted.len());
     out.put_slice(&[0x82, 0x58]);
     out.put_u16((encrypted.len() + 8) as u16);
@@ -113,9 +113,9 @@ pub fn fragment(packet: &[u8]) -> Result<Option<Fragment<'_>>> {
     if packet.starts_with(&MAGIC) {
         return Ok(None);
     }
-    ensure!(packet.len() >= 4, "截断SDK加密片段");
+    ensure!(packet.len() >= 4, "truncated SDK encrypted fragment");
     let header = (packet[1] & 15) as usize;
-    ensure!(packet.len() >= header, "截断SDK片段头");
+    ensure!(packet.len() >= header, "truncated SDK fragment header");
     let (index, count) = if header == 8 {
         (
             u16::from_be_bytes(packet[4..6].try_into()?),

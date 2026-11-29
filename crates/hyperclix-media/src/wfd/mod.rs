@@ -57,7 +57,7 @@ pub(super) async fn bind_rtp_rtcp_pair(local_ip: Ipv4Addr) -> Result<(UdpSocket,
     }
     Err(last_err
         .map(anyhow::Error::from)
-        .unwrap_or_else(|| anyhow::anyhow!("无法绑定相邻的 RTP/RTCP UDP 端口对")))
+        .unwrap_or_else(|| anyhow::anyhow!("failed to bind adjacent RTP/RTCP UDP port pair")))
 }
 
 pub(super) async fn wfd(

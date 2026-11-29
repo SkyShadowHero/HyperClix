@@ -74,7 +74,7 @@ impl AppRuntime {
         for attempt in 0..2 {
             let channel = tokio::time::timeout(RESPONSE_TIMEOUT, self.channel(session))
                 .await
-                .context("打开应用通道超时")??;
+                .context("timed out opening apps channel")??;
             let mut incoming = channel.subscribe();
             tracing::info!(
                 "[apps] session={} send type={} bytes={} channel={}",
@@ -93,10 +93,10 @@ impl AppRuntime {
             let result = tokio::time::timeout(RESPONSE_TIMEOUT, async {
                 let mut decoder = FrameDecoder::default();
                 loop {
-                    let bytes = match incoming.recv().await.context("等待手机应用列表失败")?
+                    let bytes = match incoming.recv().await.context("failed waiting for phone app list")?
                     {
                         ChannelEvent::Data(bytes) => bytes,
-                        ChannelEvent::Closed(reason) => bail!("应用列表通道已关闭：{reason}"),
+                        ChannelEvent::Closed(reason) => bail!("app list channel closed: {reason}"),
                     };
                     for frame in decoder.feed(&bytes)? {
                         tracing::info!(
@@ -112,7 +112,7 @@ impl AppRuntime {
                 }
             })
             .await
-            .with_context(|| format!("等待手机应用列表超时 session={}", session.log_id()))
+            .with_context(|| format!("timed out waiting for phone app list session={}", session.log_id()))
             .and_then(|result| result);
             match result {
                 Ok(payload) => return Ok(payload),

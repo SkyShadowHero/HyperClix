@@ -36,20 +36,20 @@ pub(crate) async fn wpa_ctrl_command(
     let client_path = client_dir.join(format!("ctrl-{seq}.sock"));
     let _ = fs::remove_file(&client_path);
     let socket = UnixDatagram::bind(&client_path)
-        .with_context(|| format!("绑定 wpa 控制客户端套接字 {}", client_path.display()))?;
+        .with_context(|| format!("failed to bind wpa control client socket {}", client_path.display()))?;
     let cleanup = SocketCleanup(client_path);
     let _ = fs::set_permissions(&cleanup.0, fs::Permissions::from_mode(0o600));
     socket
         .connect(ctrl_socket)
-        .with_context(|| format!("连接 wpa 控制套接字 {}", ctrl_socket.display()))?;
+        .with_context(|| format!("failed to connect to wpa control socket {}", ctrl_socket.display()))?;
     let mut buf = [0u8; 4096];
     let n = tokio::time::timeout(Duration::from_secs(1), async {
         socket.send(cmd).await?;
         socket.recv(&mut buf).await
     })
     .await
-    .context("wpa 控制命令超时")?
-    .context("wpa 控制套接字收发失败")?;
+    .context("wpa control command timed out")?
+    .context("wpa control socket I/O failed")?;
     Ok(String::from_utf8_lossy(&buf[..n]).into_owned())
 }
 
@@ -144,9 +144,9 @@ pub(crate) fn write_wpa_conf(
         .truncate(true)
         .mode(0o600)
         .open(path)
-        .context("创建私有 wpa_supplicant 配置文件")?;
+        .context("failed to create private wpa_supplicant config file")?;
     file.write_all(conf.as_bytes())
-        .context("写入私有 wpa_supplicant 配置")?;
+        .context("failed to write private wpa_supplicant config")?;
     fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
     Ok(())
 }
@@ -166,7 +166,7 @@ pub(crate) async fn wait_wpa_completed(
             && let Some(status) = child.try_wait()?
         {
             let err = read_stderr_tail(stderr_path, 4096);
-            bail!("私有 wpa_supplicant 提前退出（{status}），最后状态={last_state}：{err}");
+            bail!("private wpa_supplicant exited early ({status}), last_state={last_state}: {err}");
         }
         if let Ok(text) = wpa_ctrl_command(&ctrl_socket, run_dir, b"STATUS").await
             && let Some(state) = text
@@ -180,7 +180,7 @@ pub(crate) async fn wait_wpa_completed(
         }
         tokio::time::sleep(Duration::from_millis(150)).await;
     }
-    bail!("等待手机 P2P GO WPA2 关联超时（最后状态={last_state}）")
+    bail!("timed out waiting for phone P2P GO WPA2 association (last_state={last_state})")
 }
 
 #[cfg(test)]

@@ -70,7 +70,7 @@ pub(super) async fn serve(
                 Err(error) => {
                     context
                         .session
-                        .report_phase(format!("剪贴板：手机消息解析失败 {error:#}"));
+                        .report_phase(format!("clipboard: failed to decode phone message: {error:#}"));
                 }
             }
         }
@@ -81,12 +81,12 @@ pub(super) async fn serve(
 }
 
 fn image_thumbnail(path: &Path) -> Result<String> {
-    let image = image::open(path).with_context(|| format!("解码剪贴板图片 {}", path.display()))?;
+    let image = image::open(path).with_context(|| format!("failed to decode clipboard image {}", path.display()))?;
     let thumbnail = image.thumbnail(160, 160);
     let mut bytes = std::io::Cursor::new(Vec::new());
     thumbnail
         .write_to(&mut bytes, image::ImageFormat::Png)
-        .context("编码剪贴板缩略图")?;
+        .context("failed to encode clipboard thumbnail")?;
     Ok(BASE64.encode(bytes.into_inner()))
 }
 
@@ -100,7 +100,7 @@ async fn serve_text(
     let code = request.code() as u8;
     let local = context.local.lock().unwrap().get(&sequence).cloned();
     context.session.report_phase(format!(
-        "剪贴板：手机请求文本 sequence={sequence} item={item}"
+        "clipboard: phone requested text sequence={sequence} item={item}"
     ));
     let text = local.as_ref().and_then(|value| value.text(item, code));
     let response = ClipboardEnvelope {
@@ -127,7 +127,7 @@ async fn serve_file_info(
     let local = context.local.lock().unwrap().get(&sequence).cloned();
     context
         .session
-        .report_phase(format!("剪贴板：手机请求文件信息 sequence={sequence}"));
+        .report_phase(format!("clipboard: phone requested file info sequence={sequence}"));
     let mut items = Vec::new();
     if let Some(local) = local.as_ref() {
         for item in 0..local.mimes().len() {
@@ -140,7 +140,7 @@ async fn serve_file_info(
                         name: Some(
                             file.path
                                 .file_name()
-                                .context("剪贴板本地文件名为空")?
+                                .context("local clipboard filename is empty")?
                                 .to_string_lossy()
                                 .into_owned(),
                         ),
@@ -172,13 +172,13 @@ async fn serve_file_content(
     let item = request.item() as usize;
     let local = context.local.lock().unwrap().get(&sequence).cloned();
     context.session.report_phase(format!(
-        "剪贴板：手机请求文件内容 sequence={sequence} item={item}"
+        "clipboard: phone requested file content sequence={sequence} item={item}"
     ));
     if let Some(file) = local.as_ref().and_then(|value| value.file(item)) {
         let name = file
             .path
             .file_name()
-            .context("剪贴板本地文件名为空")?
+            .context("local clipboard filename is empty")?
             .to_string_lossy()
             .into_owned();
         channel_file::send_file(channel, &file.path, &name, &file.mime_type, "", TIMEOUT).await?;
@@ -227,12 +227,12 @@ async fn serve_history(
                         Ok(Ok(encoded)) => thumbnail.text = Some(encoded),
                         Ok(Err(error)) => {
                             tracing::warn!(
-                                "[clipboard] 生成剪贴板缩略图失败 sequence={sequence} item={item}: {error:#}"
+                                "[clipboard] failed to generate thumbnail sequence={sequence} item={item}: {error:#}"
                             );
                         }
                         Err(error) => {
                             tracing::warn!(
-                                "[clipboard] 剪贴板缩略图任务异常 sequence={sequence} item={item}: {error:#}"
+                                "[clipboard] thumbnail task failed sequence={sequence} item={item}: {error:#}"
                             );
                         }
                     }

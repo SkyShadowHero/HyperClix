@@ -45,7 +45,7 @@ impl MiShare {
         let channel = tokio::select! {
             value = self.session.accept_channel(PC_TRANSFER_SERVICE) => value?,
             value = self.session.accept_channel(TRANSFER_SERVICE) => value?,
-            _ = context.cancelled() => anyhow::bail!("接收已取消"),
+            _ = context.cancelled() => anyhow::bail!("file receive cancelled"),
         };
         tracing::info!(
             "[mishare receive] session={} claimed incoming SDK channel: service={} link={} channel={}",
@@ -59,7 +59,7 @@ impl MiShare {
                 .await
         } else {
             Err(anyhow::anyhow!(
-                "小米互传需要局域网或 Wi-Fi Direct 链路（当前：{}）",
+                "MiShare requires a LAN or Wi-Fi Direct link (current: {})",
                 channel.link_kind()
             ))
         };
@@ -131,16 +131,16 @@ async fn receive_express_task(
     context: &TaskContext,
 ) -> Result<TransferSummary> {
     let count = offer_files.len();
-    ensure!(count != 0, "手机发送的不是普通文件任务");
+    ensure!(count != 0, "phone did not send a regular file transfer task");
     let total = offer_files
         .iter()
         .try_fold(0u64, |total, file| total.checked_add(file.size))
-        .context("文件清单大小溢出")?;
+        .context("file manifest total size overflow")?;
     let mut remaining: BTreeMap<_, _> = offer_files
         .iter()
         .map(|info| (info.id.as_str(), info))
         .collect();
-    ensure!(remaining.len() == count, "手机文件清单包含重复的文件 ID");
+    ensure!(remaining.len() == count, "phone file manifest contains duplicate file IDs");
     let directory = task_directory(destination)?;
     fs::create_dir_all(destination).await?;
     fs::create_dir(&directory).await?;
@@ -156,14 +156,14 @@ async fn receive_express_task(
             .next(context, Instant::now() + REPLY_TIMEOUT)
             .await?
         else {
-            bail!("手机未发送预期的 MiExpress 文件流");
+            bail!("phone did not send expected MiExpress file stream");
         };
         let info = remaining
             .remove(tag.as_str())
-            .context("文件流不在已接受清单中")?;
+            .context("file stream not found in accepted manifest")?;
         ensure!(
             length == -1 || u64::try_from(length).ok() == Some(info.size),
-            "文件流大小与清单不符"
+            "file stream size does not match manifest"
         );
         let filename = safe_name(&info.name);
         let mut selected = filename.clone();
@@ -192,10 +192,10 @@ async fn receive_express_task(
             let mut last_progress = Instant::now();
             while !receiver.complete() {
                 let chunk = tokio::select! {
-                    chunk = lanes.chunks.recv() => chunk.context("MiExpress TCP 接收已结束")??,
+                    chunk = lanes.chunks.recv() => chunk.context("MiExpress TCP receiver ended")??,
                     event = control.next(context, Instant::now() + REPLY_TIMEOUT) => {
                         let _ = event?;
-                        bail!("文件传输期间收到意外的 MiExpress 控制消息");
+                        bail!("unexpected MiExpress control message received during file transfer");
                     }
                 };
                 let written = receiver.write_chunk(chunk).await?;
@@ -256,12 +256,12 @@ impl FileReceiver {
     }
 
     async fn write_chunk(&mut self, chunk: FileChunk) -> Result<u64> {
-        ensure!(chunk.id == self.id, "MiExpress 文件流 ID 不一致");
+        ensure!(chunk.id == self.id, "MiExpress file stream ID mismatch");
         let count = chunk.data.len() as u64;
         if count == 0 {
             ensure!(
                 chunk.offset == self.size,
-                "MiExpress 文件结束偏移与清单不符"
+                "MiExpress file EOF offset does not match manifest"
             );
             self.eof = true;
             return Ok(0);
@@ -269,8 +269,8 @@ impl FileReceiver {
         let end = chunk
             .offset
             .checked_add(count)
-            .context("MiExpress 文件偏移溢出")?;
-        ensure!(end <= self.size, "MiExpress 文件块超出已声明大小");
+            .context("MiExpress file offset overflow")?;
+        ensure!(end <= self.size, "MiExpress file chunk exceeds declared size");
         self.record_range(chunk.offset, end)?;
         self.file.seek(SeekFrom::Start(chunk.offset)).await?;
         self.file.write_all(&chunk.data).await?;
@@ -281,14 +281,14 @@ impl FileReceiver {
     // Parallel TCP lanes can deliver EOF before another lane's final data.
     fn record_range(&mut self, mut start: u64, mut end: u64) -> Result<()> {
         if let Some((&previous, &stop)) = self.ranges.range(..=start).next_back() {
-            ensure!(stop <= start, "MiExpress 文件块重叠");
+            ensure!(stop <= start, "overlapping MiExpress file chunks");
             if stop == start {
                 self.ranges.remove(&previous);
                 start = previous;
             }
         }
         if let Some((&next, &stop)) = self.ranges.range(start..).next() {
-            ensure!(end <= next, "MiExpress 文件块重叠");
+            ensure!(end <= next, "overlapping MiExpress file chunks");
             if end == next {
                 self.ranges.remove(&next);
                 end = stop;
@@ -312,7 +312,7 @@ impl ReceiveLanes {
         local_proxies: &[Ipv4Addr],
         context: &TaskContext,
     ) -> Result<Self> {
-        ensure!(!channel.is_closed(), "MiExpress 控制通道已关闭");
+        ensure!(!channel.is_closed(), "MiExpress control channel closed");
         let mut channel_events = channel.subscribe();
         // Bind wildcard IPv4 while restricting accepted peers to this session's
         // authenticated IPv4 routes (plus local host addresses for transparent
@@ -367,11 +367,11 @@ impl ReceiveLanes {
             Ok::<_, std::io::Error>(())
         };
         tokio::select! {
-            _ = context.cancelled() => bail!("文件任务已取消"),
+            _ = context.cancelled() => bail!("file transfer task cancelled"),
             reason = wait_channel_closed(&mut channel_events) => {
-                bail!("等待手机连接 MiExpress TCP 通道期间控制通道已关闭：{reason}");
+                bail!("control channel closed while waiting for phone to connect MiExpress TCP channel: {reason}");
             }
-            result = timeout(SETUP_TIMEOUT, setup) => result.context("等待手机连接 MiExpress TCP 通道超时")??,
+            result = timeout(SETUP_TIMEOUT, setup) => result.context("timed out waiting for phone to connect MiExpress TCP channel")??,
         }
         tracing::info!("[mishare receive] MiExpress TCP connected: lanes={LANES}");
         Ok(Self {
@@ -386,7 +386,7 @@ async fn wait_channel_closed(events: &mut broadcast::Receiver<ChannelEvent>) -> 
         match events.recv().await {
             Ok(ChannelEvent::Closed(reason)) => return reason,
             Ok(ChannelEvent::Data(_)) | Err(broadcast::error::RecvError::Lagged(_)) => {}
-            Err(broadcast::error::RecvError::Closed) => return "通道事件流已关闭".into(),
+            Err(broadcast::error::RecvError::Closed) => return "channel event stream closed".into(),
         }
     }
 }
@@ -402,7 +402,7 @@ async fn read_lane(
         let length = u32::from_be_bytes(header[6..].try_into()?) as usize;
         ensure!(
             (30..=MAX_TCP_BODY).contains(&length),
-            "MiExpress TCP 包长无效"
+            "invalid MiExpress TCP packet length"
         );
         let mut body = vec![0; length];
         stream.read_exact(&mut body).await?;

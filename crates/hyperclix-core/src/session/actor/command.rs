@@ -37,7 +37,7 @@ impl PhysicalActor {
             Command::UpgradePhysical { params, reply } => {
                 let mut reply = Some(reply);
                 if let Err(error) = self.start_upgrade_physical(params, &mut reply) {
-                    self.phase(&format!("P2P Physical准备失败：{error:#}"));
+                    self.phase(&format!("P2P Physical setup failed: {error:#}"));
                     if let Some(reply) = reply {
                         let _ = reply.send(Err(error));
                     }
@@ -100,26 +100,26 @@ impl PhysicalActor {
     pub(super) fn begin_link_upgrade(&mut self, query: Vec<u8>, timeout: Duration) -> Result<u32> {
         ensure!(
             self.transport.is_active() && !self.secondary_ready,
-            "链路升级需要已认证的活动会话且尚未附加次级链路"
+            "link upgrade requires an authenticated active session without an attached secondary link"
         );
         ensure!(
             !self
                 .connections
                 .values()
                 .any(|connection| connection.upgrade.is_client()),
-            "链路升级正在进行"
+            "link upgrade is already in progress"
         );
         ensure!(
             self.network_full != 0,
-            "Networking 尚未就绪，无法发起链路升级"
+            "Networking is not ready to start link upgrade"
         );
         let primary = self
             .connections
             .get(&self.network_full)
-            .context("Networking Logical 已关闭")?;
+            .context("Networking Logical is closed")?;
         ensure!(
             primary.phase == 3 && primary.auth.complete(),
-            "Networking Logical 尚未完成服务应答"
+            "Networking Logical has not completed service response"
         );
         // Already-connected logical channels reject non-Disconnect frames (error 15014).
         // Medium upgrade opens a fresh logical channel carrying `ServiceRequest` + `medium`
@@ -141,7 +141,7 @@ impl PhysicalActor {
         );
         self.connections.get_mut(&full).unwrap().upgrade = UpgradeState::Client { query };
         self.phase(&format!(
-            "新建 Logical 发起链路升级查询 full={full} carrier={} timeout_ms={}",
+            "opened Logical for link upgrade query full={full} carrier={} timeout_ms={}",
             self.transport.kind(),
             timeout.as_millis()
         ));
@@ -157,7 +157,7 @@ impl PhysicalActor {
             Ok(())
         } else if let Some(connection) = self.connections.remove(&full) {
             if let Some(channel) = &connection.channel {
-                channel.notify_closed("链路升级已取消".into());
+                channel.notify_closed("link upgrade cancelled".into());
                 let _ = channel.inner.commands.send(MediaCommand::Stop).await;
             }
             if self.physical_active(connection.physical) {
@@ -171,7 +171,7 @@ impl PhysicalActor {
         } else {
             Ok(())
         };
-        self.fail_upgrade(full, "链路升级已取消".into());
+        self.fail_upgrade(full, "link upgrade cancelled".into());
         result
     }
 
@@ -213,12 +213,12 @@ impl PhysicalActor {
             peer,
             timeout,
         } = params;
-        let connection = self.connections.get(&full).context("升级 Logical 不存在")?;
+        let connection = self.connections.get(&full).context("upgrade Logical not found")?;
         ensure!(
             connection.upgrade.is_client() && connection.phase == 3,
-            "升级 Logical 尚未收到服务响应"
+            "upgrade Logical has not received service response"
         );
-        ensure!(self.secondary.is_none(), "次级 Physical 已存在");
+        ensure!(self.secondary.is_none(), "secondary Physical already exists");
         let kind = if medium == crate::session::MEDIUM_P2P {
             crate::session::LinkKind::Direct
         } else {
@@ -237,7 +237,7 @@ impl PhysicalActor {
             )
             .encode(),
         )?;
-        let reply = reply.take().context("缺少升级应答通道")?;
+        let reply = reply.take().context("missing upgrade reply channel")?;
         self.session
             .lifecycle()
             .transition(crate::session::SessionState::Migrating {
@@ -269,7 +269,7 @@ impl PhysicalActor {
     ) {
         if self.session.peer_ip().is_unspecified() || self.session.local_ip().is_unspecified() {
             let _ = reply.send(Err(anyhow::anyhow!(
-                "BLE同账号连接已建立，请先协商并接通 Wi-Fi Direct 再打开业务"
+                "BLE same-account connection established; negotiate and connect Wi-Fi Direct before opening services"
             )));
             return;
         }
@@ -290,7 +290,7 @@ impl PhysicalActor {
             Duration::from_secs(10),
             Some(reply),
         ) {
-            self.phase(&format!("业务通道创建失败：{error}"));
+            self.phase(&format!("failed to create service channel: {error}"));
         }
     }
 
@@ -324,7 +324,7 @@ impl PhysicalActor {
         let connection = self
             .connections
             .get(&self.network_full)
-            .context("Networking已关闭")?;
+            .context("Networking is closed")?;
         let physical = connection.physical;
         let packet = network_transport(connection, module, data)?;
         self.queue_on(physical, &packet)
@@ -344,7 +344,7 @@ impl PhysicalActor {
         let connection = self
             .connections
             .get(&self.network_full)
-            .context("Networking已关闭")?;
+            .context("Networking is closed")?;
         let sync = encode_networking_sync(1, &self.own_device);
         let physical = connection.physical;
         let packet = network_transport(connection, 0, &sync)?;
@@ -364,8 +364,8 @@ impl PhysicalActor {
             }
         }
         self.phase(&format!(
-            "Networking：{}服务 {app}:{name} state_version={}",
-            if data.is_some() { "发布" } else { "撤销" },
+            "Networking: {} service {app}:{name} state_version={}",
+            if data.is_some() { "published" } else { "withdrew" },
             self.service_version
         ));
         Ok(())
@@ -396,7 +396,7 @@ impl PhysicalActor {
             } else {
                 let connection = self.connections.remove(&full).unwrap();
                 if let Some(channel) = &connection.channel {
-                    channel.notify_closed("通道关闭完成".into());
+                    channel.notify_closed("channel closed".into());
                     let _ = channel.inner.commands.send(MediaCommand::Stop).await;
                 }
                 (
@@ -429,7 +429,7 @@ impl PhysicalActor {
         self.session
             .lifecycle()
             .transition(crate::session::SessionState::Closing {
-                reason: "本地请求关闭".into(),
+                reason: "local close requested".into(),
             });
         self.closing = Some((Instant::now() + Duration::from_millis(200), reply, false));
         Ok(())

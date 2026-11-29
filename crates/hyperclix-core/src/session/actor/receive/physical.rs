@@ -55,8 +55,8 @@ impl PhysicalActor {
         _sync: PhysicalSyncReply,
         physical_id: u8,
     ) -> Result<()> {
-        let upgrade = self.upgrade.as_ref().context("没有待附着的 P2P Logical")?;
-        ensure!(!upgrade.introduced, "P2P Physical重复同步响应");
+        let upgrade = self.upgrade.as_ref().context("no pending P2P Logical to attach")?;
+        ensure!(!upgrade.introduced, "duplicate P2P Physical sync response");
         let full = upgrade.full;
         let introduction = upgrade.introduction.clone();
         let tunnel_port = upgrade.tunnel_port;
@@ -64,7 +64,7 @@ impl PhysicalActor {
             let connection = self
                 .connections
                 .get(&full)
-                .context("待升级 Logical已关闭")?;
+                .context("pending upgrade Logical is closed")?;
             // Outbound upgrade (local requestor): send `LOGICAL_CONN_RESPONSE_ACK(type=3,
             // status=0, tunnel_port)` with `field 8 = CLIENT_INTRODUCTION` on the new link.
             // Inbound upgrade (phone requestor): send `LOGICAL_CONN_UPGRADE(type=7)` with
@@ -93,7 +93,7 @@ impl PhysicalActor {
         self.queue_on(physical_id, &envelope.encode())?;
         self.upgrade.as_mut().unwrap().introduced = true;
         self.phase(&format!(
-            "次级 Physical 已同步，发送认证 Introduction full={full} local={local} frame_type={frame_kind} tunnel_port={tunnel_port:?}"
+            "secondary Physical synced, sending authenticated Introduction full={full} local={local} frame_type={frame_kind} tunnel_port={tunnel_port:?}"
         ));
         Ok(())
     }
@@ -107,7 +107,7 @@ impl PhysicalActor {
             let peer_dev = sync.device.unwrap_or_default();
             self.peer_type = peer_dev.device_type() as u32;
             self.peer_short = String::from_utf8_lossy(peer_dev.short_id()).into_owned();
-            self.phase("AccountPair 同账号认证");
+            self.phase("AccountPair same-account authentication");
             self.network_full = self.start_logical(
                 NETWORKING,
                 crate::session::TRUST_PAIR,
@@ -123,7 +123,7 @@ impl PhysicalActor {
     async fn handle_physical_close(&mut self, physical_id: u8) -> Result<()> {
         let kind = self.link_kind_for(physical_id);
         self.phase(&format!(
-            "手机请求关闭 Physical：slot={physical_id} link={kind}"
+            "phone requested Physical close: slot={physical_id} link={kind}"
         ));
         self.queue_on(physical_id, &PhysicalFrame::close_ack(epoch_ms()).encode())?;
         if physical_id == 0
@@ -137,11 +137,11 @@ impl PhysicalActor {
         if physical_id == 1 {
             if let Some(upgrade) = &self.upgrade {
                 let full = upgrade.full;
-                self.fail_upgrade(full, "手机关闭待升级的次级 Physical".into());
+                self.fail_upgrade(full, "phone closed pending secondary Physical".into());
                 return Ok(());
             }
             if self.closing.is_none() && self.transport.is_active() {
-                self.retire_secondary("手机关闭次级 Physical").await?;
+                self.retire_secondary("phone closed secondary Physical").await?;
                 return Ok(());
             }
         }

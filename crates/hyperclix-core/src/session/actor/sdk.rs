@@ -32,7 +32,7 @@ impl PhysicalActor {
                     if let Some(c) = self.connections.get_mut(&full) {
                         c.upgrade = UpgradeState::None;
                     }
-                    self.phase(&format!("P2P CAST SDK已就绪 full={full}"));
+                    self.phase(&format!("P2P CAST SDK ready full={full}"));
                     let _ = upgrade.reply.send(Ok(()));
                 }
                 if channel.service() == "pcmanager:universalClipboard" && !self.clipboard_active {
@@ -89,7 +89,7 @@ impl PhysicalActor {
                         channel.notify_closed(reason.clone());
                     }
                 }
-                self.phase(&format!("SDK通道结束：{reason}"));
+                self.phase(&format!("SDK channel ended: {reason}"));
             }
         }
     }
@@ -227,14 +227,14 @@ impl MediaActor {
                 packet=self.socket.recv_from(&mut buffer)=>{let(n,source)=packet?;if source.ip()!=std::net::IpAddr::V4(self.peer_ip)||self.peer.is_some_and(|p|p!=source){continue;}self.peer=Some(source);self.kcp.input(&buffer[..n])?;},
                 command=self.commands.recv()=>{match command{
                     Some(MediaCommand::Send(data,reply))=>{let result=self.encrypt(&data).and_then(|packet|self.kcp.send(&packet));let _=reply.send(result);},
-                    Some(MediaCommand::Stop)|None=>{self.flush_now().await?;self.channel.notify_closed("业务已关闭".into());return Ok(());}
+                    Some(MediaCommand::Stop)|None=>{self.flush_now().await?;self.channel.notify_closed("service closed".into());return Ok(());}
                 }}
             }
             while let Some(packet) = self.kcp.receive()? {
                 let clear = if packet.starts_with(&MAGIC) {
                     packet
                 } else {
-                    let fragment = media::fragment(&packet)?.context("非法SDK片段")?;
+                    let fragment = media::fragment(&packet)?.context("invalid SDK fragment")?;
                     let piece = aes_decrypt(&self.key, fragment.ciphertext)?;
                     if fragment.index == 0 {
                         self.fragments.clear();
@@ -245,13 +245,13 @@ impl MediaActor {
                     }
                     let mut out = Vec::new();
                     for index in 0..fragment.count {
-                        out.extend(self.fragments.remove(&index).context("SDK片段序号缺失")?);
+                        out.extend(self.fragments.remove(&index).context("missing SDK fragment sequence")?);
                     }
                     out
                 };
                 let packet = MediaPacket::decode(&clear)?;
                 if packet.kind == 0 || packet.kind == 4 {
-                    ensure!(packet.id() == self.sdk_id, "SDK关联通道ID不匹配");
+                    ensure!(packet.id() == self.sdk_id, "SDK associated channel ID mismatch");
                     if self.server {
                         self.kcp.send(&media::server_info(self.sdk_id))?;
                         self.flush_now().await?;

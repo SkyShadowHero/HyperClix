@@ -38,11 +38,11 @@ impl Screen {
     /// Drops files at phone-canvas coordinates. Completes after the phone releases
     /// the drag's file permissions, rather than merely acknowledging DROP.
     pub async fn drop_files(&self, paths: Vec<PathBuf>, x: i32, y: i32) -> Result<DropReceipt> {
-        ensure!(!paths.is_empty(), "请选择要拖入的文件");
+        ensure!(!paths.is_empty(), "no files selected to drop");
         let config = self.configuration();
         ensure!(
             config.port != 0 && config.configuration != 3,
-            "目标投屏已结束"
+            "target screen session has ended"
         );
         let session = self.session();
         let channel = session.open_cast().await?;
@@ -73,30 +73,30 @@ impl Screen {
                     let reply = replies.next().await?;
                     match reply.action {
                         ACCEPTABLE if reply.acceptable => return Ok::<_, anyhow::Error>(()),
-                        CANCEL | CLEAN => bail!("手机取消了文件拖入"),
+                        CANCEL | CLEAN => bail!("phone cancelled file drop"),
                         _ => {}
                     }
                 }
-            }).await.context("目标 App 未接受文件拖入")??;
+            }).await.context("target app did not accept file drop")??;
             tracing::info!("[app-drop screen={}] target accepted drag; sending DROP", config.screen_id);
             guard.send(DROP, x, y, Some(&clip_data)).await?;
             let mut finished = false;
             loop {
                 match replies.next().await?.action {
-                    CANCEL => bail!("目标 App 取消了文件拖入"),
+                    CANCEL => bail!("target app cancelled file drop"),
                     FINISH => {
                         finished = true;
                         tracing::info!("[app-drop screen={}] phone reported FINISH; waiting for resource permission release", config.screen_id);
                     }
                     CLEAN => {
-                        ensure!(finished, "手机释放了拖入资源，但没有确认拖放成功");
+                        ensure!(finished, "phone released drop resources without confirming completion");
                         tracing::info!("[app-drop screen={}] phone released resource permissions: CLEAN", config.screen_id);
                         return Ok(());
                     }
                     _ => {}
                 }
             }
-        }).await.context("等待 App 拖入文件完成超时").and_then(|result| result);
+        }).await.context("timed out waiting for app file drop to complete").and_then(|result| result);
         guard.finish(result).await
     }
 }
@@ -122,7 +122,7 @@ impl DragReplies {
             }
             let bytes = match self.incoming.recv().await {
                 Ok(ChannelEvent::Data(bytes)) => bytes,
-                Ok(ChannelEvent::Closed(reason)) => bail!("拖放通道已关闭：{reason}"),
+                Ok(ChannelEvent::Closed(reason)) => bail!("drag-and-drop channel closed: {reason}"),
                 Err(broadcast::error::RecvError::Lagged(skipped)) => {
                     tracing::warn!(
                         "[app-drop screen={}] CAST channel lagged by {skipped} events; continuing",
@@ -131,14 +131,14 @@ impl DragReplies {
                     continue;
                 }
                 Err(broadcast::error::RecvError::Closed) => {
-                    bail!("等待手机拖放事件失败：通道已关闭");
+                    bail!("failed waiting for phone drag-and-drop event: channel closed");
                 }
             };
             for frame in self.decoder.feed(&bytes)? {
                 if frame.message_type == TYPE_SCREEN {
                     let config = ScreenUpdate::decode(frame.payload.as_slice())?;
                     if config.screen_id() == self.screen_id && config.configuration() == 3 {
-                        bail!("手机已关闭目标投屏");
+                        bail!("phone closed the target screen");
                     }
                 }
                 if frame.message_type != TYPE_DRAG {
@@ -202,7 +202,7 @@ impl DropGuard {
         closed?;
         ensure!(
             completed == files,
-            "手机结束了拖放，但仅完整读取 {completed}/{files} 个文件"
+            "phone ended drop after reading only {completed}/{files} files"
         );
         tracing::info!(
             "[app-drop screen={}] completed: files={files} bytes={bytes_sent}",

@@ -115,7 +115,7 @@ impl Link for ClosedLink {
         None
     }
     fn queue(&self, _message: &[u8]) -> Result<()> {
-        anyhow::bail!("Physical链路已退休")
+        anyhow::bail!("physical link has been retired")
     }
     fn flush(&self) -> BoxFuture<'_, Result<()>> {
         Box::pin(async { Ok(()) })

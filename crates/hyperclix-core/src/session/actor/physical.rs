@@ -29,7 +29,7 @@ impl PhysicalActor {
         {
             if let Some(upgrade) = &self.upgrade {
                 let full = upgrade.full;
-                self.fail_upgrade(full, format!("P2P Physical发送失败：{error}"));
+                self.fail_upgrade(full, format!("P2P Physical send failed: {error}"));
             } else if self.transport.is_active() {
                 tracing::warn!(
                     target: "session",
@@ -51,7 +51,7 @@ impl PhysicalActor {
         } else {
             self.secondary
                 .as_mut()
-                .context("P2P Physical尚未连接")?
+                .context("P2P Physical is not connected")?
                 .queue(message)
         }
     }
@@ -94,7 +94,7 @@ impl PhysicalActor {
             .iter()
             .filter_map(|(full, c)| (c.physical == 0 && Some(*full) != moving).then_some(*full))
             .collect::<Vec<_>>();
-        let reason = format!("原 {old_kind} Physical 已正常关闭");
+        let reason = format!("previous {old_kind} Physical closed cleanly");
         for full in &retired {
             let mut connection = self.connections.remove(full).unwrap();
             if self.network_full == *full {
@@ -112,7 +112,7 @@ impl PhysicalActor {
             channels.retain(|channel| !channel.inner.closed.load(Ordering::Acquire));
         }
         self.phase(&format!(
-            "旧 {old_kind} Physical 已正常退休：logicals={} pending_upgrade={}；继续使用 {kind} Physical",
+            "retired old {old_kind} Physical cleanly: logicals={} pending_upgrade={}; continuing on {kind} Physical",
             retired.len(),
             moving.is_some()
         ));
@@ -178,7 +178,7 @@ impl PhysicalActor {
                 .lifecycle()
                 .transition(crate::session::SessionState::Active { kind: primary_kind });
             self.phase(&format!(
-                "次级 {old_kind} Physical 已退休（{reason}）：logicals={}；主 {primary_kind} 链路继续保持活动",
+                "retired secondary {old_kind} Physical ({reason}): logicals={}; primary {primary_kind} link remains active",
                 retired.len()
             ));
         }

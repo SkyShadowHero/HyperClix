@@ -111,7 +111,7 @@ fn is_physical_interface_in(name: &str, net_root: &Path) -> bool {
 
 fn raw_ipv4_interfaces() -> Result<Vec<(String, Ipv4Addr, Ipv4Addr)>> {
     let mut out = Vec::new();
-    for iface in if_addrs::get_if_addrs().context("读取本机网络接口失败")? {
+    for iface in if_addrs::get_if_addrs().context("failed to read local network interfaces")? {
         if let if_addrs::IfAddr::V4(v4) = iface.addr {
             out.push((iface.name, v4.ip, v4.netmask));
         }
@@ -260,14 +260,14 @@ pub async fn discover(local_ip: Ipv4Addr, duration: Duration) -> Result<Vec<Devi
         "mDNS discovery start: local_ip={local_ip}, duration_ms={}",
         duration.as_millis()
     );
-    let daemon = ServiceDaemon::new().context("启动 mDNS 客户端失败")?;
+    let daemon = ServiceDaemon::new().context("failed to start mDNS client")?;
     daemon
         .disable_interface(IfKind::All)
-        .context("禁用默认 mDNS 接口失败")?;
+        .context("failed to disable default mDNS interfaces")?;
     daemon
         .enable_interface(IfKind::Addr(IpAddr::V4(local_ip)))
-        .with_context(|| format!("启用 mDNS 接口失败 local_ip={local_ip}"))?;
-    let receiver = daemon.browse(SERVICE).context("发起 mDNS 服务浏览失败")?;
+        .with_context(|| format!("failed to enable mDNS interface local_ip={local_ip}"))?;
+    let receiver = daemon.browse(SERVICE).context("failed to start mDNS service browse")?;
 
     let deadline = tokio::time::sleep(duration);
     tokio::pin!(deadline);

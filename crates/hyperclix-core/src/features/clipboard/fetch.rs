@@ -49,7 +49,7 @@ async fn receive_message(
     tokio::time::timeout(TIMEOUT, async {
         loop {
             match incoming.recv().await? {
-                ChannelEvent::Closed(reason) => bail!("剪贴板内容通道已关闭：{reason}"),
+                ChannelEvent::Closed(reason) => bail!("clipboard content channel closed: {reason}"),
                 ChannelEvent::Data(data) => {
                     if channel_file::decode(&data)?.is_some() {
                         continue;
@@ -63,7 +63,7 @@ async fn receive_message(
         }
     })
     .await
-    .context("等待手机剪贴板内容响应超时")?
+    .context("timed out waiting for phone clipboard content response")?
 }
 async fn request_text(
     channel: &Channel,
@@ -85,18 +85,18 @@ async fn request_text(
     let reply = receive_message(incoming, KIND_TEXT_RESPONSE)
         .await
         .with_context(|| {
-            format!("UniversalClipboard 完整文本请求 sequence={sequence} item={item} mime={code}")
+            format!("UniversalClipboard full text request sequence={sequence} item={item} mime={code}")
         })?
         .text_response
         .unwrap_or_default();
     ensure!(
         reply.sequence() as u8 == sequence && reply.item() as usize == item,
-        "手机剪贴板文本响应与请求不匹配"
+        "phone clipboard text response does not match request"
     );
     match reply.status() {
         0 => Ok(Some(reply.text.unwrap_or_default())),
         1 => Ok(None),
-        value => bail!("手机拒绝剪贴板文本请求：status={value}"),
+        value => bail!("phone rejected clipboard text request: status={value}"),
     }
 }
 pub(super) async fn fetch(
@@ -110,7 +110,7 @@ pub(super) async fn fetch(
         return Ok(None);
     }
     context.session.report_phase(format!(
-        "剪贴板：准备拉取 sequence={} items={}",
+        "clipboard: fetching sequence={} items={}",
         metadata.sequence,
         metadata.mimes.len()
     ));
@@ -118,7 +118,7 @@ pub(super) async fn fetch(
         return Ok(None);
     };
     context.session.report_phase(format!(
-        "剪贴板：内容通道已建立 sequence={} channel={}",
+        "clipboard: content channel established sequence={} channel={}",
         metadata.sequence,
         channel.id()
     ));
@@ -141,7 +141,7 @@ pub(super) async fn fetch(
     release(context, &channel).await;
     if matches!(&result, Ok(None)) {
         context.session.report_phase(format!(
-            "剪贴板：已取消旧内容拉取 sequence={}",
+            "clipboard: cancelled stale fetch sequence={}",
             metadata.sequence
         ));
     }
@@ -159,7 +159,7 @@ async fn fetch_contents(
     let (mut content, files) = fetch_text_contents(channel, incoming, metadata).await?;
     content.files = fetch_files(context, channel, incoming, metadata, files).await?;
     context.session.report_phase(format!(
-        "剪贴板：已取得完整内容 sequence={} text={} html={} files={}",
+        "clipboard: fetched full content sequence={} text={} html={} files={}",
         metadata.sequence,
         content.text.is_some(),
         content.html.is_some(),
@@ -241,16 +241,16 @@ async fn fetch_files(
     channel.send(&info_req.encode_to_vec()).await?;
     let info = receive_message(incoming, KIND_FILE_INFO_RESPONSE)
         .await
-        .context("UniversalClipboard 文件信息请求")?
+        .context("UniversalClipboard file info request")?
         .file_info_response
         .unwrap_or_default();
     ensure!(
         info.sequence() as u8 == metadata.sequence,
-        "手机剪贴板文件信息序号不匹配"
+        "phone clipboard file info sequence mismatch"
     );
     ensure!(
         info.status() == 0,
-        "手机剪贴板文件已不存在：status={}",
+        "phone clipboard file no longer exists: status={}",
         info.status()
     );
     let info: BTreeMap<usize, (String, u64)> = info
@@ -264,10 +264,10 @@ async fn fetch_files(
         .collect();
     let mut out = Vec::new();
     for (item, mime_type) in files {
-        let (name, size) = info.get(&item).context("手机剪贴板缺少对应文件信息")?;
+        let (name, size) = info.get(&item).context("phone clipboard missing file metadata for item")?;
         let basename = Path::new(name)
             .file_name()
-            .context("手机剪贴板文件名为空")?;
+            .context("phone clipboard filename is empty")?;
         let directory = context.cache.join(uuid::Uuid::new_v4().to_string());
         tokio::fs::create_dir(&directory).await?;
         let destination = directory.join(basename);
@@ -283,15 +283,15 @@ async fn fetch_files(
         };
         channel.send(&content_req.encode_to_vec()).await?;
         let received = tokio::select! {
-            result = channel_file::receive_file(channel, &mut file_rx, &destination, TIMEOUT) => result.with_context(|| format!("UniversalClipboard 文件接收 sequence={} item={item}", metadata.sequence))?,
+            result = channel_file::receive_file(channel, &mut file_rx, &destination, TIMEOUT) => result.with_context(|| format!("UniversalClipboard file receive sequence={} item={item}", metadata.sequence))?,
             failure = receive_message(&mut failed_rx, KIND_FILE_FAILURE) => {
                 let failure = failure?.file_failure.unwrap_or_default();
-                bail!("手机拒绝剪贴板文件内容请求：status={}", failure.status());
+                bail!("phone rejected clipboard file content request: status={}", failure.status());
             },
         };
         ensure!(
             received.bytes == *size,
-            "剪贴板文件长度与手机文件信息不一致"
+            "clipboard file size does not match phone metadata"
         );
         out.push(ClipboardFile {
             path: received.path,

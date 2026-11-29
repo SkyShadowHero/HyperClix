@@ -202,7 +202,7 @@ async fn establish_lease_inner(
         ],
     )
     .await
-    .with_context(|| format!("在 {} 上创建并发虚拟接口 {vif}", req.station))?;
+    .with_context(|| format!("failed to create concurrent virtual interface {vif} on {}", req.station))?;
     guard.vif = Some(vif.clone());
 
     let ifindex = read_ifindex(&vif)?;
@@ -212,17 +212,17 @@ async fn establish_lease_inner(
 
     netlink_set_link_state(nl, ifindex, true)
         .await
-        .with_context(|| format!("通过 rtnetlink 启用并发虚拟接口 {vif}"))?;
+        .with_context(|| format!("failed to bring up virtual interface {vif} via rtnetlink"))?;
 
     let base_dir = runtime_base_dir();
     let run_dir = base_dir.join(format!("lease-{}", req.lease_id));
     let _ = fs::remove_dir_all(&run_dir);
-    fs::create_dir_all(&run_dir).context("创建私有 wpa_supplicant 运行目录")?;
+    fs::create_dir_all(&run_dir).context("failed to create private wpa_supplicant runtime directory")?;
     fs::set_permissions(&run_dir, fs::Permissions::from_mode(0o700))?;
     guard.run_dir = Some(run_dir.clone());
 
     let ctrl_dir = run_dir.join("ctrl");
-    fs::create_dir_all(&ctrl_dir).context("创建 wpa_supplicant 控制套接字目录")?;
+    fs::create_dir_all(&ctrl_dir).context("failed to create wpa_supplicant control socket directory")?;
     let conf_path = run_dir.join("wpa.conf");
     write_wpa_conf(&conf_path, &ctrl_dir, req.ssid, req.password)?;
 
@@ -233,7 +233,7 @@ async fn establish_lease_inner(
         .truncate(true)
         .mode(0o600)
         .open(&stderr_path)
-        .context("创建 wpa_supplicant stderr 日志文件")?;
+        .context("failed to create wpa_supplicant stderr log file")?;
     fs::set_permissions(&stderr_path, fs::Permissions::from_mode(0o600))?;
 
     let wpa_child = Command::new(&wpa_supplicant)
@@ -249,7 +249,7 @@ async fn establish_lease_inner(
         .stdout(Stdio::null())
         .stderr(Stdio::from(stderr_file))
         .spawn()
-        .context("启动私有 wpa_supplicant")?;
+        .context("failed to spawn private wpa_supplicant")?;
     guard.wpa_child = Some(wpa_child);
 
     wait_wpa_completed(
@@ -266,17 +266,17 @@ async fn establish_lease_inner(
         (ip, 24u8)
     } else {
         let remaining = deadline.saturating_duration_since(Instant::now());
-        ensure!(!remaining.is_zero(), "WPA 关联完成但已超出总超时");
+        ensure!(!remaining.is_zero(), "WPA association completed after overall timeout");
         let vif_clone = vif.clone();
         tokio::task::spawn_blocking(move || dhcpv4_acquire(&vif_clone, vif_mac, remaining))
             .await
-            .context("DHCPv4 任务异常退出")??
+            .context("DHCPv4 task exited unexpectedly")??
     };
 
     netlink_addr_replace(nl, ifindex, local_ip, prefix_len)
         .await
         .with_context(|| {
-            format!("通过 rtnetlink 为 {vif} 配置 P2P IPv4 {local_ip}/{prefix_len}")
+            format!("failed to assign P2P IPv4 {local_ip}/{prefix_len} to {vif} via rtnetlink")
         })?;
 
     Ok(local_ip)
