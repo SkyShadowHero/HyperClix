@@ -50,8 +50,8 @@
 
 ### 构建依赖
 
-- **Rust**：`1.92+`（见 [rust-toolchain.toml](rust-toolchain.toml)）
-- **Node.js & pnpm**：Node `22+`、`pnpm`（用于构建 `ui/` 前端资源）
+- **Rust**：`1.100+`（见 [rust-toolchain.toml](rust-toolchain.toml)）
+- **Node.js & pnpm**：Node `24+`、`pnpm`（用于构建 `ui/` 前端资源）
 - **工具链**：C 编译器、`pkg-config`、`libclang`、`protoc`（Protobuf 编译器）
 - **系统开发库**：
   - OpenSSL（`libssl` / `libcrypto`）

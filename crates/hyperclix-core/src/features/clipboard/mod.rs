@@ -239,8 +239,7 @@ impl Clipboard {
         let sequence = self
             .inner
             .sequence
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| Some((n + 1) % 127))
-            .unwrap();
+            .update(Ordering::AcqRel, Ordering::Acquire, |n| (n + 1) % 127);
         let local = LocalData {
             content: content.clone(),
             timestamp: epoch_ms(),
