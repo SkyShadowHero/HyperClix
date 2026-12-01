@@ -287,16 +287,28 @@ pub(crate) async fn save_config(
     state: State<'_, UiState>,
     mut cfg: AppConfig,
 ) -> Result<AppConfig, String> {
-    let (prev_dir, prev_lang) = {
+    let (prev_dir, prev_flat, prev_lang) = {
         let guard = state.config.lock().await;
-        (guard.received_dir.clone(), guard.language.clone())
+        (
+            guard.received_dir.clone(),
+            guard.received_flat,
+            guard.language.clone(),
+        )
     };
     let next_dir = cfg.received_dir.trim().to_owned();
-    if !next_dir.is_empty() && next_dir != prev_dir.trim() {
-        // Validate and apply received_dir with hyperclixd BEFORE committing to disk.
+    if next_dir != prev_dir.trim() {
+        // Validate and apply received_dir with hyperclixd BEFORE committing to disk
+        // (empty string resets hyperclixd back to its default XDG received directory).
         let client = state.require_daemon().await?;
         client.set_received_dir(&next_dir).await.map_err(err_str)?;
         cfg.received_dir = next_dir;
+    }
+    if cfg.received_flat != prev_flat {
+        let client = state.require_daemon().await?;
+        client
+            .set_received_flat(cfg.received_flat)
+            .await
+            .map_err(err_str)?;
     }
     let next_lang = cfg.language.trim().to_owned();
     {

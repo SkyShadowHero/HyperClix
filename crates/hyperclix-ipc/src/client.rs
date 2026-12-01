@@ -258,6 +258,14 @@ impl DaemonClient {
         self.call_unit("SetReceivedDir", &(path,)).await
     }
 
+    pub async fn get_received_flat(&self) -> Result<bool> {
+        Ok(self.proxy().await?.call("GetReceivedFlat", &()).await?)
+    }
+
+    pub async fn set_received_flat(&self, flat: bool) -> Result<()> {
+        self.call_unit("SetReceivedFlat", &(flat,)).await
+    }
+
     pub async fn list_apps(&self) -> Result<Vec<PhoneAppDto>> {
         let raw: String = self.proxy().await?.call("ListApps", &()).await?;
         Ok(serde_json::from_str(&raw)?)

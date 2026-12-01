@@ -1,6 +1,7 @@
 //! MiShare inbound file transfer over an authenticated SDK channel.
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::BTreeMap,
+    io,
     net::{IpAddr, Ipv4Addr},
     path::{Path, PathBuf},
     time::Duration,
@@ -39,6 +40,7 @@ impl MiShare {
     pub(super) async fn receive(
         &self,
         destination: PathBuf,
+        flat: bool,
         context: &TaskContext,
     ) -> Result<TransferSummary> {
         context.emit(TransferEvent::WaitingForIncoming);
@@ -55,7 +57,7 @@ impl MiShare {
             channel.id()
         );
         let result = if matches!(channel.link_kind(), LinkKind::Lan | LinkKind::Direct) {
-            self.receive_express(channel.clone(), destination, context)
+            self.receive_express(channel.clone(), destination, flat, context)
                 .await
         } else {
             Err(anyhow::anyhow!(
@@ -71,6 +73,7 @@ impl MiShare {
         &self,
         channel: Channel,
         destination: PathBuf,
+        flat: bool,
         context: &TaskContext,
     ) -> Result<TransferSummary> {
         let mut control = Control::new(channel.clone());
@@ -109,6 +112,7 @@ impl MiShare {
             &mut control,
             &mut lanes,
             &destination,
+            flat,
             request_id,
             &files,
             context,
@@ -122,10 +126,63 @@ impl MiShare {
     }
 }
 
+fn split_filename_parts(filename: &str) -> (&str, Option<&str>) {
+    let candidate = Path::new(filename);
+    let stem = candidate.file_stem().and_then(|s| s.to_str());
+    let ext = candidate.extension().and_then(|s| s.to_str());
+    match (stem, ext) {
+        (Some(s), Some(e)) if !s.is_empty() && !e.is_empty() => (s, Some(e)),
+        _ => (filename, None),
+    }
+}
+
+fn numbered_filename(filename: &str, index: u32) -> String {
+    if index == 0 {
+        return filename.to_owned();
+    }
+    let (stem, ext) = split_filename_parts(filename);
+    match ext {
+        Some(ext) => format!("{stem} ({index}).{ext}"),
+        None => format!("{stem} ({index})"),
+    }
+}
+
+async fn finalize_received_file(
+    directory: &Path,
+    temporary: &Path,
+    filename: &str,
+) -> Result<PathBuf> {
+    for index in 0..10_000u32 {
+        let candidate = directory.join(numbered_filename(filename, index));
+        match fs::hard_link(temporary, &candidate).await {
+            Ok(()) => {
+                let _ = fs::remove_file(temporary).await;
+                return Ok(candidate);
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    io::ErrorKind::Unsupported | io::ErrorKind::PermissionDenied
+                ) =>
+            {
+                if fs::try_exists(&candidate).await.unwrap_or(true) {
+                    continue;
+                }
+                fs::rename(temporary, &candidate).await?;
+                return Ok(candidate);
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
+    bail!("too many duplicate files named `{filename}` in destination directory")
+}
+
 async fn receive_express_task(
     control: &mut Control,
     lanes: &mut ReceiveLanes,
     destination: &Path,
+    flat: bool,
     request_id: i32,
     offer_files: &[FileInfo],
     context: &TaskContext,
@@ -141,16 +198,20 @@ async fn receive_express_task(
         .map(|info| (info.id.as_str(), info))
         .collect();
     ensure!(remaining.len() == count, "phone file manifest contains duplicate file IDs");
-    let directory = task_directory(destination)?;
     fs::create_dir_all(destination).await?;
-    fs::create_dir(&directory).await?;
+    let directory = if flat {
+        destination.to_path_buf()
+    } else {
+        let dir = task_directory(destination)?;
+        fs::create_dir(&dir).await?;
+        dir
+    };
     context.emit(TransferEvent::Offer(offer_files.to_vec()));
     control
         .send_bytes(&mishare::request_response(request_id))
         .await?;
     let mut transferred = 0;
     let mut files = Vec::with_capacity(count);
-    let mut filenames = HashSet::new();
     while !remaining.is_empty() {
         let Reply::StreamSend { id, length, tag } = control
             .next(context, Instant::now() + REPLY_TIMEOUT)
@@ -166,13 +227,6 @@ async fn receive_express_task(
             "file stream size does not match manifest"
         );
         let filename = safe_name(&info.name);
-        let mut selected = filename.clone();
-        let mut suffix = 1;
-        while !filenames.insert(selected.clone()) {
-            suffix += 1;
-            selected = format!("{suffix}-{filename}");
-        }
-        let path = directory.join(selected);
         let temporary = directory.join(format!(".{}.partial", Uuid::new_v4()));
         let file = OpenOptions::new()
             .write(true)
@@ -213,14 +267,18 @@ async fn receive_express_task(
             }
             receiver.file.flush().await?;
             drop(receiver);
-            fs::rename(&temporary, &path).await?;
-            control.end_receive(id).await
+            let path = finalize_received_file(&directory, &temporary, &filename).await?;
+            control.end_receive(id).await?;
+            Ok::<PathBuf, anyhow::Error>(path)
         }
         .await;
-        if let Err(error) = result {
-            let _ = fs::remove_file(&temporary).await;
-            return Err(error);
-        }
+        let path = match result {
+            Ok(path) => path,
+            Err(error) => {
+                let _ = fs::remove_file(&temporary).await;
+                return Err(error);
+            }
+        };
         let file = TransferredFile {
             info: info.clone(),
             path,
@@ -412,4 +470,57 @@ async fn read_lane(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn finalize_received_file_deduplicates_without_overwriting() {
+        let dir = std::env::temp_dir().join(format!("hyperclix-flat-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).await.unwrap();
+
+        let write_tmp = |name: &str, body: &[u8]| {
+            let p = dir.join(name);
+            std::fs::write(&p, body).unwrap();
+            p
+        };
+
+        let p0 = finalize_received_file(&dir, &write_tmp(".t0.partial", b"first"), "photo.jpg")
+            .await
+            .unwrap();
+        let p1 = finalize_received_file(&dir, &write_tmp(".t1.partial", b"second"), "photo.jpg")
+            .await
+            .unwrap();
+        let p2 = finalize_received_file(&dir, &write_tmp(".t2.partial", b"third"), "photo.jpg")
+            .await
+            .unwrap();
+        assert_eq!(p0.file_name().unwrap(), "photo.jpg");
+        assert_eq!(p1.file_name().unwrap(), "photo (1).jpg");
+        assert_eq!(p2.file_name().unwrap(), "photo (2).jpg");
+        assert_eq!(std::fs::read(&p0).unwrap(), b"first");
+        assert_eq!(std::fs::read(&p1).unwrap(), b"second");
+        assert_eq!(std::fs::read(&p2).unwrap(), b"third");
+
+        let r0 = finalize_received_file(&dir, &write_tmp(".r0.partial", b"a"), "README")
+            .await
+            .unwrap();
+        let r1 = finalize_received_file(&dir, &write_tmp(".r1.partial", b"b"), "README")
+            .await
+            .unwrap();
+        assert_eq!(r0.file_name().unwrap(), "README");
+        assert_eq!(r1.file_name().unwrap(), "README (1)");
+
+        let d0 = finalize_received_file(&dir, &write_tmp(".d0.partial", b"x"), ".env")
+            .await
+            .unwrap();
+        let d1 = finalize_received_file(&dir, &write_tmp(".d1.partial", b"y"), ".env")
+            .await
+            .unwrap();
+        assert_eq!(d0.file_name().unwrap(), ".env");
+        assert_eq!(d1.file_name().unwrap(), ".env (1)");
+
+        let _ = fs::remove_dir_all(&dir).await;
+    }
 }

@@ -746,22 +746,42 @@ impl HyperClixDaemon {
     }
 
     async fn get_received_dir(&self) -> fdo::Result<String> {
-        let dir = self.state.lock().await.received_dir.borrow().clone();
+        let dir = self.state.lock().await.receive.borrow().dir.clone();
         Ok(dir.display().to_string())
     }
 
     async fn set_received_dir(&self, path: &str) -> fdo::Result<()> {
-        let trimmed = path.trim();
-        if trimmed.is_empty() {
-            return Err(fdo::Error::InvalidArgs("received directory cannot be empty".into()));
-        }
-        let dir = PathBuf::from(trimmed);
+        let dir = if path.trim().is_empty() {
+            hyperclix_core::paths::received_dir()
+        } else {
+            hyperclix_core::paths::expand_user_path(path)
+                .map_err(|err| fdo::Error::InvalidArgs(format!("{err:#}")))?
+        };
         tokio::fs::create_dir_all(&dir).await.map_err(dbus_err)?;
         let meta = tokio::fs::metadata(&dir).await.map_err(dbus_err)?;
         if !meta.is_dir() {
-            return Err(fdo::Error::InvalidArgs("specified path is not a directory".into()));
+            return Err(fdo::Error::InvalidArgs(
+                "specified path is not a directory".into(),
+            ));
         }
-        self.state.lock().await.received_dir.send_replace(dir);
+        self.state
+            .lock()
+            .await
+            .receive
+            .send_modify(|s| s.dir = dir);
+        Ok(())
+    }
+
+    async fn get_received_flat(&self) -> fdo::Result<bool> {
+        Ok(self.state.lock().await.receive.borrow().flat)
+    }
+
+    async fn set_received_flat(&self, flat: bool) -> fdo::Result<()> {
+        self.state
+            .lock()
+            .await
+            .receive
+            .send_modify(|s| s.flat = flat);
         Ok(())
     }
 

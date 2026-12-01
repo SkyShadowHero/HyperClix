@@ -496,9 +496,17 @@ function MainApp() {
 
   const handleSaveConfig = async (next: AppConfig) => {
     try {
+      const prevDir = configRef.current?.received_dir ?? '';
       const saved = await api.saveConfig(next);
       setConfig(saved);
-      if (saved.received_dir) setReceivedDir(saved.received_dir);
+      if (saved.received_dir !== prevDir) {
+        try {
+          const resolved = await api.getReceivedDir();
+          setReceivedDir(resolved);
+        } catch {
+          if (saved.received_dir) setReceivedDir(saved.received_dir);
+        }
+      }
     } catch (err) {
       notify('error', String(err));
     }

@@ -128,12 +128,20 @@ impl MiShare {
         })
     }
 
-    /// Listen for and accept one file task from the connected phone. Files are
-    /// placed in a new task subdirectory under `destination`; the result keeps
-    /// each file's actual path and metadata.
+    /// Listen for and accept one file task from the connected phone, saving files
+    /// flat directly into `destination` (auto-numbering duplicates).
     pub fn receive_files(&self, destination: PathBuf) -> TransferTask {
+        self.receive_files_with_mode(destination, true)
+    }
+
+    /// Listen for and accept one file task from the connected phone.
+    ///
+    /// When `flat` is `true`, files are saved directly inside `destination`
+    /// without overwriting existing files (e.g. `photo (1).jpg`). When `flat`
+    /// is `false`, each transfer is placed in its own timestamped subdirectory.
+    pub fn receive_files_with_mode(&self, destination: PathBuf, flat: bool) -> TransferTask {
         let this = self.clone();
-        Self::spawn(move |context| async move { this.receive(destination, &context).await })
+        Self::spawn(move |context| async move { this.receive(destination, flat, &context).await })
     }
 
     fn spawn<F, Fut>(operation: F) -> TransferTask

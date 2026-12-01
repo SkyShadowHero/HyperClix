@@ -285,7 +285,7 @@ impl Tray for HyperClixTray {
                 activate: Box::new(|this: &mut Self| {
                     let daemon = this.daemon.clone();
                     this.runtime.spawn(async move {
-                        let dir = daemon.state.lock().await.received_dir.borrow().clone();
+                        let dir = daemon.state.lock().await.receive.borrow().dir.clone();
                         let _ = tokio::fs::create_dir_all(&dir).await;
                         open_directory(&daemon, &dir).await;
                     });

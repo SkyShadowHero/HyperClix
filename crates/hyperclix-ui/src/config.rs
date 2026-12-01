@@ -32,6 +32,8 @@ pub(crate) struct AppConfig {
     pub preferred_wifi_iface: String,
     pub preferred_lan_ip: String,
     pub received_dir: String,
+    /// Save incoming files flat in `received_dir` (auto-numbering duplicates) instead of creating a subfolder per transfer.
+    pub received_flat: bool,
     pub auto_enable_clipboard: bool,
     pub auto_enable_relay: bool,
     pub auto_open_phone_mirror: bool,
@@ -62,6 +64,7 @@ impl Default for AppConfig {
             preferred_wifi_iface: String::new(),
             preferred_lan_ip: String::new(),
             received_dir: String::new(),
+            received_flat: true,
             auto_enable_clipboard: true,
             auto_enable_relay: true,
             auto_open_phone_mirror: true,

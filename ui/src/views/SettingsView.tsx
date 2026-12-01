@@ -97,7 +97,7 @@ export function SettingsView({
 
   const commitReceivedDir = () => {
     const trimmed = receivedDirDraft.trim();
-    if (trimmed && trimmed !== config.received_dir) {
+    if (trimmed !== config.received_dir) {
       onSaveConfig({ ...config, received_dir: trimmed });
     }
   };
@@ -241,28 +241,66 @@ export function SettingsView({
           />
         </div>
 
-        {/* Received Dir */}
-        <div className="ln-card p-3.5 flex items-center justify-between gap-4">
-          <span className="font-medium shrink-0">{t('settings.receivedDir')}</span>
-          <div className="flex items-center gap-1.5 flex-1 max-w-sm">
-            <input
-              value={receivedDirDraft}
-              onChange={(e) => setReceivedDirDraft(e.target.value)}
-              onBlur={commitReceivedDir}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') e.currentTarget.blur();
-              }}
-              className="ln-sub flex-1 px-2.5 py-1.5 text-xs font-mono outline-none min-w-0"
-              style={{ color: 'var(--hc-text)' }}
-            />
+        {/* Received Dir & Flat Save */}
+        <div className="ln-card divide-y divide-[var(--hc-border)]">
+          <div className="p-3.5 space-y-2">
+            <div className="flex items-center justify-between gap-4">
+              <div className="min-w-0">
+                <div className="font-medium">{t('settings.receivedDir')}</div>
+                <div className="text-[11px] mt-0.5" style={{ color: 'var(--hc-text-subtle)' }}>
+                  {t('settings.receivedDirHint')}
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 flex-1 max-w-sm">
+                <input
+                  value={receivedDirDraft}
+                  onChange={(e) => setReceivedDirDraft(e.target.value)}
+                  onBlur={commitReceivedDir}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') e.currentTarget.blur();
+                  }}
+                  placeholder="~/Downloads/HyperClix"
+                  className="ln-sub flex-1 px-2.5 py-1.5 text-xs font-mono outline-none min-w-0"
+                  style={{ color: 'var(--hc-text)' }}
+                />
+                <button
+                  type="button"
+                  onClick={() => void pickDir()}
+                  className="ln-btn-sec px-2 py-1.5"
+                  title={t('common.chooseDir')}
+                >
+                  <FolderOpen size={13} />
+                </button>
+              </div>
+            </div>
+            {receivedDir &&
+              config.received_dir &&
+              config.received_dir !== receivedDir && (
+                <div
+                  className="text-[11px] font-mono truncate"
+                  style={{ color: 'var(--hc-text-subtle)' }}
+                  title={receivedDir}
+                >
+                  {t('settings.receivedDirResolved', { path: receivedDir })}
+                </div>
+              )}
+          </div>
+
+          <div className="p-3.5 flex items-center justify-between gap-4">
+            <div className="min-w-0">
+              <div className="font-medium">{t('settings.receivedFlat')}</div>
+              <div className="text-[11px] mt-0.5" style={{ color: 'var(--hc-text-subtle)' }}>
+                {t('settings.receivedFlatHint')}
+              </div>
+            </div>
             <button
               type="button"
-              onClick={() => void pickDir()}
-              className="ln-btn-sec px-2 py-1.5"
-              title={t('common.chooseDir')}
-            >
-              <FolderOpen size={13} />
-            </button>
+              data-on={config.received_flat}
+              onClick={() =>
+                onSaveConfig({ ...config, received_flat: !config.received_flat })
+              }
+              className="ln-switch shrink-0"
+            />
           </div>
         </div>
 

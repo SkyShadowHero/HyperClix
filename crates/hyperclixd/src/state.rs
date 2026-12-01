@@ -49,7 +49,7 @@ pub(crate) struct DaemonState {
     pub connect_cancel: Option<watch::Sender<bool>>,
     pub connect_seq: u64,
     pub device_name: String,
-    pub received_dir: watch::Sender<PathBuf>,
+    pub receive: watch::Sender<ReceiveSettings>,
     pub shutdown_tx: watch::Sender<bool>,
     pub tray: Option<ksni::Handle<HyperClixTray>>,
     pub clipboard: Option<Clipboard>,
@@ -78,6 +78,12 @@ pub(crate) struct SessionResources {
     pub cameras: BTreeMap<String, ActiveCamera>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ReceiveSettings {
+    pub dir: PathBuf,
+    pub flat: bool,
+}
+
 pub(crate) fn ui_config_path() -> Option<PathBuf> {
     if let Some(dirs) = directories::ProjectDirs::from("xyz", "zeroform", "hyperclix") {
         return Some(dirs.config_dir().join("config.json"));
@@ -94,18 +100,44 @@ pub(crate) fn load_received_dir_from_config(path: &std::path::Path) -> Option<Pa
     if dir.is_empty() {
         return None;
     }
-    Some(PathBuf::from(dir))
+    match paths::expand_user_path(dir) {
+        Ok(expanded) => Some(expanded),
+        Err(err) => {
+            tracing::warn!("[hyperclixd] ignoring invalid received_dir `{dir}` in config: {err:#}");
+            None
+        }
+    }
 }
 
-fn initial_received_dir() -> PathBuf {
-    ui_config_path()
-        .and_then(|path| load_received_dir_from_config(&path))
-        .unwrap_or_else(paths::received_dir)
+pub(crate) fn load_received_flat_from_config(path: &std::path::Path) -> bool {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return true;
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return true;
+    };
+    value
+        .get("received_flat")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true)
+}
+
+fn initial_receive_settings() -> ReceiveSettings {
+    let cfg = ui_config_path();
+    let dir = cfg
+        .as_deref()
+        .and_then(load_received_dir_from_config)
+        .unwrap_or_else(paths::received_dir);
+    let flat = cfg
+        .as_deref()
+        .map(load_received_flat_from_config)
+        .unwrap_or(true);
+    ReceiveSettings { dir, flat }
 }
 
 impl DaemonState {
     pub(crate) fn new(account: Option<Account>) -> (Self, watch::Receiver<bool>) {
-        let (received_dir, _) = watch::channel(initial_received_dir());
+        let (receive, _) = watch::channel(initial_receive_settings());
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         (
             Self {
@@ -116,7 +148,7 @@ impl DaemonState {
                 connect_cancel: None,
                 connect_seq: 0,
                 device_name: String::new(),
-                received_dir,
+                receive,
                 shutdown_tx,
                 tray: None,
                 clipboard: None,
@@ -745,7 +777,7 @@ impl HyperClixDaemon {
                 });
 
                 let (recv_stop, mut recv_stopped) = watch::channel(false);
-                let mut dest_rx = st.received_dir.subscribe();
+                let mut receive_rx = st.receive.subscribe();
                 let recv_session = session.clone();
                 let recv_daemon = self.clone();
                 let recv_name = device_name.clone();
@@ -755,10 +787,10 @@ impl HyperClixDaemon {
                         if *recv_stopped.borrow() {
                             break;
                         }
-                        let dest = dest_rx.borrow_and_update().clone();
-                        let _ = tokio::fs::create_dir_all(&dest).await;
+                        let settings = receive_rx.borrow_and_update().clone();
+                        let _ = tokio::fs::create_dir_all(&settings.dir).await;
                         let share = MiShare::new(recv_session.clone(), recv_name.clone());
-                        let transfer = share.receive_files(dest);
+                        let transfer = share.receive_files_with_mode(settings.dir, settings.flat);
                         let mut t_events = transfer.subscribe();
                         let d = recv_daemon.clone();
                         let mut fwd = tokio::spawn(async move {
@@ -799,7 +831,7 @@ impl HyperClixDaemon {
                                     fwd.abort();
                                     break 'outer;
                                 }
-                                Ok(()) = dest_rx.changed() => {
+                                Ok(()) = receive_rx.changed() => {
                                     if matches!(
                                         transfer.state(),
                                         TransferEvent::WaitingForIncoming | TransferEvent::Preparing
@@ -1098,6 +1130,18 @@ mod tests {
 
         std::fs::write(&path, "{not valid json").unwrap();
         assert_eq!(load_received_dir_from_config(&path), None);
+        assert!(load_received_flat_from_config(&path));
+
+        // Tilde expansion and explicit received_flat=false
+        std::fs::write(
+            &path,
+            r#"{"received_dir":"~/Downloads/HyperClix","received_flat":false}"#,
+        )
+        .unwrap();
+        let expanded = load_received_dir_from_config(&path).unwrap();
+        assert!(expanded.is_absolute());
+        assert!(expanded.ends_with("Downloads/HyperClix"));
+        assert!(!load_received_flat_from_config(&path));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

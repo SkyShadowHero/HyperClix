@@ -106,6 +106,7 @@ fn main() {
                                 .set_received_dir(startup_cfg.received_dir.trim())
                                 .await;
                         }
+                        let _ = client.set_received_flat(startup_cfg.received_flat).await;
                     }
                     Err(err) => {
                         tracing::error!("[ui] failed to connect hyperclixd: {err}");
