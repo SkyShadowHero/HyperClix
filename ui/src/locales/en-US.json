@@ -175,6 +175,8 @@
   "settings.receivedDirResolved": "Resolved: {path}",
   "settings.receivedFlat": "Save received files flat",
   "settings.receivedFlatHint": "Save directly in the folder (auto-numbering duplicates); disable to create a subfolder per transfer",
+  "settings.notifyOnReceive": "Notify when files are received",
+  "settings.notifyOnReceiveHint": "Show a desktop notification with quick open actions after receiving files",
   "settings.lanNic": "LAN Interface",
   "settings.noLanNic": "No LAN interface available",
   "settings.wifiNic": "Wi-Fi Direct Adapter",
@@ -280,5 +282,12 @@
   "tray.appRelay": "App Relay",
   "tray.openReceived": "Open Received Folder",
   "tray.disconnect": "Disconnect Phone",
-  "tray.quitDaemon": "Quit Daemon"
+  "tray.quitDaemon": "Quit Daemon",
+
+  "notify.fileReceivedTitle": "File Received",
+  "notify.fileReceivedSingle": "{name} ({size})",
+  "notify.filesReceivedTitle": "Received {count} Files",
+  "notify.filesReceivedMulti": "{name} and {count} files total ({size})",
+  "notify.openDir": "Open Folder",
+  "notify.openFile": "Open File"
 }

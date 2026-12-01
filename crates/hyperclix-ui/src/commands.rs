@@ -287,11 +287,12 @@ pub(crate) async fn save_config(
     state: State<'_, UiState>,
     mut cfg: AppConfig,
 ) -> Result<AppConfig, String> {
-    let (prev_dir, prev_flat, prev_lang) = {
+    let (prev_dir, prev_flat, prev_notify, prev_lang) = {
         let guard = state.config.lock().await;
         (
             guard.received_dir.clone(),
             guard.received_flat,
+            guard.notify_on_receive,
             guard.language.clone(),
         )
     };
@@ -307,6 +308,13 @@ pub(crate) async fn save_config(
         let client = state.require_daemon().await?;
         client
             .set_received_flat(cfg.received_flat)
+            .await
+            .map_err(err_str)?;
+    }
+    if cfg.notify_on_receive != prev_notify {
+        let client = state.require_daemon().await?;
+        client
+            .set_notify_on_receive(cfg.notify_on_receive)
             .await
             .map_err(err_str)?;
     }

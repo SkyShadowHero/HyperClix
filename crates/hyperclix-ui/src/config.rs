@@ -34,6 +34,8 @@ pub(crate) struct AppConfig {
     pub received_dir: String,
     /// Save incoming files flat in `received_dir` (auto-numbering duplicates) instead of creating a subfolder per transfer.
     pub received_flat: bool,
+    /// Show a Freedesktop desktop notification when incoming files finish transferring.
+    pub notify_on_receive: bool,
     pub auto_enable_clipboard: bool,
     pub auto_enable_relay: bool,
     pub auto_open_phone_mirror: bool,
@@ -65,6 +67,7 @@ impl Default for AppConfig {
             preferred_lan_ip: String::new(),
             received_dir: String::new(),
             received_flat: true,
+            notify_on_receive: true,
             auto_enable_clipboard: true,
             auto_enable_relay: true,
             auto_open_phone_mirror: true,

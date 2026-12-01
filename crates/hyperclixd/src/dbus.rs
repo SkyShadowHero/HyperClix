@@ -47,7 +47,12 @@ impl HyperClixDaemon {
     }
 
     async fn set_language(&self, language: &str) {
-        let tray = self.state.lock().await.tray.clone();
+        let resolved = crate::i18n::resolve_locale(language);
+        let tray = {
+            let mut st = self.state.lock().await;
+            st.language = resolved;
+            st.tray.clone()
+        };
         if let Some(tray) = tray {
             let lang = language.to_owned();
             tray.update(move |t| t.set_language(&lang)).await;
@@ -772,16 +777,17 @@ impl HyperClixDaemon {
         Ok(())
     }
 
-    async fn get_received_flat(&self) -> fdo::Result<bool> {
-        Ok(self.state.lock().await.receive.borrow().flat)
-    }
-
     async fn set_received_flat(&self, flat: bool) -> fdo::Result<()> {
         self.state
             .lock()
             .await
             .receive
             .send_modify(|s| s.flat = flat);
+        Ok(())
+    }
+
+    async fn set_notify_on_receive(&self, enabled: bool) -> fdo::Result<()> {
+        self.state.lock().await.notify_on_receive = enabled;
         Ok(())
     }
 

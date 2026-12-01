@@ -1,5 +1,7 @@
 //! Daemon state and session lifecycle management.
-use crate::{clipboard_bridge::ClipboardBridge, tray::HyperClixTray};
+use crate::{
+    clipboard_bridge::ClipboardBridge, i18n, notify::Notifier, tray::HyperClixTray,
+};
 use hyperclix_core::{
     Account, Session, SessionEvent,
     camera::CameraPreview,
@@ -50,8 +52,11 @@ pub(crate) struct DaemonState {
     pub connect_seq: u64,
     pub device_name: String,
     pub receive: watch::Sender<ReceiveSettings>,
+    pub notify_on_receive: bool,
+    pub language: String,
     pub shutdown_tx: watch::Sender<bool>,
     pub tray: Option<ksni::Handle<HyperClixTray>>,
+    pub notifier: Option<Notifier>,
     pub clipboard: Option<Clipboard>,
     pub clipboard_bridge: Option<ClipboardBridge>,
     pub clipboard_history: VecDeque<ClipboardHistoryEntry>,
@@ -84,6 +89,25 @@ pub(crate) struct ReceiveSettings {
     pub flat: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct UiConfigSnapshot {
+    pub received_dir: Option<PathBuf>,
+    pub received_flat: bool,
+    pub notify_on_receive: bool,
+    pub language: String,
+}
+
+impl Default for UiConfigSnapshot {
+    fn default() -> Self {
+        Self {
+            received_dir: None,
+            received_flat: true,
+            notify_on_receive: true,
+            language: "auto".to_owned(),
+        }
+    }
+}
+
 pub(crate) fn ui_config_path() -> Option<PathBuf> {
     if let Some(dirs) = directories::ProjectDirs::from("xyz", "zeroform", "hyperclix") {
         return Some(dirs.config_dir().join("config.json"));
@@ -93,51 +117,58 @@ pub(crate) fn ui_config_path() -> Option<PathBuf> {
         .map(|home| home.join(".config/hyperclix/config.json"))
 }
 
-pub(crate) fn load_received_dir_from_config(path: &std::path::Path) -> Option<PathBuf> {
-    let raw = std::fs::read_to_string(path).ok()?;
-    let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
-    let dir = value.get("received_dir")?.as_str()?.trim();
-    if dir.is_empty() {
-        return None;
-    }
-    match paths::expand_user_path(dir) {
-        Ok(expanded) => Some(expanded),
-        Err(err) => {
-            tracing::warn!("[hyperclixd] ignoring invalid received_dir `{dir}` in config: {err:#}");
-            None
-        }
-    }
-}
-
-pub(crate) fn load_received_flat_from_config(path: &std::path::Path) -> bool {
+pub(crate) fn load_ui_config_from(path: &std::path::Path) -> UiConfigSnapshot {
     let Ok(raw) = std::fs::read_to_string(path) else {
-        return true;
+        return UiConfigSnapshot::default();
     };
     let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
-        return true;
+        return UiConfigSnapshot::default();
     };
-    value
+    let received_dir = value
+        .get("received_dir")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|dir| match paths::expand_user_path(dir) {
+            Ok(expanded) => Some(expanded),
+            Err(err) => {
+                tracing::warn!(
+                    "[hyperclixd] ignoring invalid received_dir `{dir}` in config: {err:#}"
+                );
+                None
+            }
+        });
+    let received_flat = value
         .get("received_flat")
         .and_then(|v| v.as_bool())
-        .unwrap_or(true)
-}
-
-fn initial_receive_settings() -> ReceiveSettings {
-    let cfg = ui_config_path();
-    let dir = cfg
-        .as_deref()
-        .and_then(load_received_dir_from_config)
-        .unwrap_or_else(paths::received_dir);
-    let flat = cfg
-        .as_deref()
-        .map(load_received_flat_from_config)
         .unwrap_or(true);
-    ReceiveSettings { dir, flat }
+    let notify_on_receive = value
+        .get("notify_on_receive")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let language = value
+        .get("language")
+        .and_then(|v| v.as_str())
+        .unwrap_or("auto")
+        .to_owned();
+    UiConfigSnapshot {
+        received_dir,
+        received_flat,
+        notify_on_receive,
+        language,
+    }
 }
 
 impl DaemonState {
     pub(crate) fn new(account: Option<Account>) -> (Self, watch::Receiver<bool>) {
-        let (receive, _) = watch::channel(initial_receive_settings());
+        let cfg = ui_config_path()
+            .as_deref()
+            .map(load_ui_config_from)
+            .unwrap_or_default();
+        let (receive, _) = watch::channel(ReceiveSettings {
+            dir: cfg.received_dir.unwrap_or_else(paths::received_dir),
+            flat: cfg.received_flat,
+        });
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         (
             Self {
@@ -149,8 +180,11 @@ impl DaemonState {
                 connect_seq: 0,
                 device_name: String::new(),
                 receive,
+                notify_on_receive: cfg.notify_on_receive,
+                language: i18n::resolve_locale(&cfg.language),
                 shutdown_tx,
                 tray: None,
+                notifier: None,
                 clipboard: None,
                 clipboard_bridge: None,
                 clipboard_history: VecDeque::new(),
@@ -788,6 +822,7 @@ impl HyperClixDaemon {
                             break;
                         }
                         let settings = receive_rx.borrow_and_update().clone();
+                        let received_base_dir = settings.dir.clone();
                         let _ = tokio::fs::create_dir_all(&settings.dir).await;
                         let share = MiShare::new(recv_session.clone(), recv_name.clone());
                         let transfer = share.receive_files_with_mode(settings.dir, settings.flat);
@@ -882,6 +917,21 @@ impl HyperClixDaemon {
                             && let Some(em) = recv_daemon.emitter()
                         {
                             let _ = HyperClixDaemon::transfer_event(&em, &json).await;
+                        }
+                        if let TransferEvent::Complete(ref summary) = final_state {
+                            let (enabled, locale, notifier) = {
+                                let st = recv_daemon.state.lock().await;
+                                (
+                                    st.notify_on_receive,
+                                    st.language.clone(),
+                                    st.notifier.clone(),
+                                )
+                            };
+                            if enabled && let Some(notifier) = notifier {
+                                notifier
+                                    .notify_files_received(&locale, summary, &received_base_dir)
+                                    .await;
+                            }
                         }
                         if matches!(final_state, TransferEvent::Failed(_)) {
                             tokio::time::sleep(Duration::from_secs(1)).await;
@@ -1094,54 +1144,60 @@ mod tests {
     }
 
     #[test]
-    fn load_received_dir_from_config_parses_temp_json() {
+    fn load_ui_config_from_parses_temp_json() {
         let dir = std::env::temp_dir().join(format!("hyperclixd-cfg-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.json");
 
-        // Missing file -> None
-        assert_eq!(load_received_dir_from_config(&path), None);
+        // Missing file -> defaults
+        let def = load_ui_config_from(&path);
+        assert_eq!(def.received_dir, None);
+        assert!(def.received_flat);
+        assert!(def.notify_on_receive);
+        assert_eq!(def.language, "auto");
 
         // Valid custom received_dir -> Some(PathBuf)
         std::fs::write(
             &path,
-            r#"{"theme":"dark","received_dir":"/tmp/my-mishare-inbox"}"#,
+            r#"{"theme":"dark","received_dir":"/tmp/my-mishare-inbox","language":"zh-CN"}"#,
         )
         .unwrap();
-        assert_eq!(
-            load_received_dir_from_config(&path),
-            Some(PathBuf::from("/tmp/my-mishare-inbox"))
-        );
+        let loaded = load_ui_config_from(&path);
+        assert_eq!(loaded.received_dir, Some(PathBuf::from("/tmp/my-mishare-inbox")));
+        assert!(loaded.received_flat);
+        assert!(loaded.notify_on_receive);
+        assert_eq!(loaded.language, "zh-CN");
 
         // Whitespace-padded path -> trimmed Some(PathBuf)
         std::fs::write(&path, r#"{"received_dir":"  /tmp/trimmed-inbox  "}"#).unwrap();
         assert_eq!(
-            load_received_dir_from_config(&path),
+            load_ui_config_from(&path).received_dir,
             Some(PathBuf::from("/tmp/trimmed-inbox"))
         );
 
         // Empty or whitespace-only -> None (falls back to default)
         std::fs::write(&path, r#"{"received_dir":"   "}"#).unwrap();
-        assert_eq!(load_received_dir_from_config(&path), None);
+        assert_eq!(load_ui_config_from(&path).received_dir, None);
 
-        // Missing key or malformed JSON -> None
-        std::fs::write(&path, r#"{"theme":"system"}"#).unwrap();
-        assert_eq!(load_received_dir_from_config(&path), None);
-
+        // Malformed JSON -> defaults
         std::fs::write(&path, "{not valid json").unwrap();
-        assert_eq!(load_received_dir_from_config(&path), None);
-        assert!(load_received_flat_from_config(&path));
+        let bad = load_ui_config_from(&path);
+        assert_eq!(bad.received_dir, None);
+        assert!(bad.received_flat);
+        assert!(bad.notify_on_receive);
 
-        // Tilde expansion and explicit received_flat=false
+        // Tilde expansion and explicit flags
         std::fs::write(
             &path,
-            r#"{"received_dir":"~/Downloads/HyperClix","received_flat":false}"#,
+            r#"{"received_dir":"~/Downloads/HyperClix","received_flat":false,"notify_on_receive":false}"#,
         )
         .unwrap();
-        let expanded = load_received_dir_from_config(&path).unwrap();
+        let custom = load_ui_config_from(&path);
+        let expanded = custom.received_dir.unwrap();
         assert!(expanded.is_absolute());
         assert!(expanded.ends_with("Downloads/HyperClix"));
-        assert!(!load_received_flat_from_config(&path));
+        assert!(!custom.received_flat);
+        assert!(!custom.notify_on_receive);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

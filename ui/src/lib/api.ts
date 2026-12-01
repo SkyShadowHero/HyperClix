@@ -37,6 +37,7 @@ export interface AppConfig {
   preferred_lan_ip: string;
   received_dir: string;
   received_flat: boolean;
+  notify_on_receive: boolean;
   auto_enable_clipboard: boolean;
   auto_enable_relay: boolean;
   auto_open_phone_mirror: boolean;

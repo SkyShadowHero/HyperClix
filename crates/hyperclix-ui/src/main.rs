@@ -107,6 +107,9 @@ fn main() {
                                 .await;
                         }
                         let _ = client.set_received_flat(startup_cfg.received_flat).await;
+                        let _ = client
+                            .set_notify_on_receive(startup_cfg.notify_on_receive)
+                            .await;
                     }
                     Err(err) => {
                         tracing::error!("[ui] failed to connect hyperclixd: {err}");

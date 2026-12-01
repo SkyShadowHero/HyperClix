@@ -1,112 +1,12 @@
 //! Pure-Rust D-Bus `StatusNotifierItem` system tray hosted inside `hyperclixd`.
 //! Keeps quick status & controls available even when `hyperclix-ui` is closed.
-use crate::state::{HyperClixDaemon, ui_config_path};
+use crate::{i18n, state::HyperClixDaemon};
 use hyperclix_ipc::SessionSummary;
 use ksni::{
     Category, Icon, MenuItem, Status, ToolTip, Tray, TrayMethods,
     menu::{CheckmarkItem, StandardItem},
 };
-use std::{
-    collections::BTreeMap,
-    process::{Command, Stdio},
-    sync::OnceLock,
-};
-
-mod embedded_locales {
-    include!(concat!(env!("OUT_DIR"), "/tray_locales.rs"));
-}
-
-type LocaleTable = BTreeMap<String, BTreeMap<String, String>>;
-
-fn tray_locales() -> &'static LocaleTable {
-    static TABLE: OnceLock<LocaleTable> = OnceLock::new();
-    TABLE.get_or_init(|| {
-        let mut table = LocaleTable::new();
-        for &(code, raw) in embedded_locales::LOCALE_FILES {
-            let Ok(serde_json::Value::Object(map)) = serde_json::from_str(raw) else {
-                continue;
-            };
-            let mut tray_map = BTreeMap::new();
-            for (k, v) in map {
-                if k.starts_with("tray.")
-                    && let serde_json::Value::String(s) = v
-                {
-                    tray_map.insert(k, s);
-                }
-            }
-            if !tray_map.is_empty() {
-                table.insert(code.to_owned(), tray_map);
-            }
-        }
-        table
-    })
-}
-
-fn system_locale_tag() -> String {
-    for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
-        if let Ok(val) = std::env::var(var) {
-            let trimmed = val.trim();
-            if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("C") && !trimmed.eq_ignore_ascii_case("POSIX") {
-                let base = trimmed.split(['.', '@']).next().unwrap_or(trimmed);
-                return base.replace('_', "-");
-            }
-        }
-    }
-    "en-US".to_owned()
-}
-
-fn resolve_locale(pref: &str) -> String {
-    let table = tray_locales();
-    let trimmed = pref.trim();
-    let raw = if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
-        system_locale_tag()
-    } else {
-        trimmed.replace('_', "-")
-    };
-    let lower = raw.to_ascii_lowercase();
-    if let Some(exact) = table.keys().find(|k| k.to_ascii_lowercase() == lower) {
-        return exact.clone();
-    }
-    let primary = lower.split('-').next().unwrap_or(&lower);
-    if let Some(prefix) = table
-        .keys()
-        .find(|k| k.to_ascii_lowercase().split('-').next() == Some(primary))
-    {
-        return prefix.clone();
-    }
-    if table.contains_key("en-US") {
-        "en-US".to_owned()
-    } else {
-        table.keys().next().cloned().unwrap_or_else(|| "en-US".to_owned())
-    }
-}
-
-fn load_language_from_config() -> String {
-    let Some(path) = ui_config_path() else {
-        return "auto".to_owned();
-    };
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return "auto".to_owned();
-    };
-    let Ok(json) = serde_json::from_str::<serde_json::Value>(&raw) else {
-        return "auto".to_owned();
-    };
-    json.get("language")
-        .and_then(|v| v.as_str())
-        .unwrap_or("auto")
-        .to_owned()
-}
-
-fn lookup_tray<'a>(locale: &str, key: &'a str) -> &'a str {
-    let table = tray_locales();
-    if let Some(val) = table.get(locale).and_then(|m| m.get(key)) {
-        return val.as_str();
-    }
-    if let Some(val) = table.get("en-US").and_then(|m| m.get(key)) {
-        return val.as_str();
-    }
-    key
-}
+use std::process::{Command, Stdio};
 
 pub(crate) struct HyperClixTray {
     daemon: HyperClixDaemon,
@@ -118,7 +18,7 @@ pub(crate) struct HyperClixTray {
 impl HyperClixTray {
     pub(crate) async fn spawn(daemon: HyperClixDaemon) -> Option<ksni::Handle<Self>> {
         let summary = daemon.build_session_summary().await;
-        let locale = resolve_locale(&load_language_from_config());
+        let locale = daemon.state.lock().await.language.clone();
         let tray = Self {
             daemon,
             summary,
@@ -142,11 +42,11 @@ impl HyperClixTray {
     }
 
     pub(crate) fn set_language(&mut self, pref: &str) {
-        self.locale = resolve_locale(pref);
+        self.locale = i18n::resolve_locale(pref);
     }
 
     fn t<'a>(&self, key: &'a str) -> &'a str {
-        lookup_tray(&self.locale, key)
+        i18n::translate(&self.locale, key)
     }
 
     fn spawn_ui(&self, action: &'static str) {
@@ -287,7 +187,7 @@ impl Tray for HyperClixTray {
                     this.runtime.spawn(async move {
                         let dir = daemon.state.lock().await.receive.borrow().dir.clone();
                         let _ = tokio::fs::create_dir_all(&dir).await;
-                        open_directory(&daemon, &dir).await;
+                        open_directory(&daemon.bus, &dir).await;
                     });
                 }),
                 ..Default::default()
@@ -349,8 +249,8 @@ async fn open_directory_via_portal(
     Ok(())
 }
 
-async fn open_directory(daemon: &HyperClixDaemon, dir: &std::path::Path) {
-    if let Err(err) = open_directory_via_portal(&daemon.bus, dir).await {
+pub(crate) async fn open_directory(bus: &zbus::Connection, dir: &std::path::Path) {
+    if let Err(err) = open_directory_via_portal(bus, dir).await {
         tracing::debug!(
             "[hyperclixd] portal OpenDirectory failed ({err:#}); falling back to xdg-open"
         );
@@ -493,37 +393,5 @@ fn render_tray_icon(connected: bool) -> Icon {
         width: SIZE,
         height: SIZE,
         data,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn embedded_tray_locales_resolve_and_lookup_all_keys() {
-        assert_eq!(resolve_locale("en-US"), "en-US");
-        assert_eq!(resolve_locale("zh-CN"), "zh-CN");
-        assert_eq!(resolve_locale("zh_TW"), "zh-CN");
-        assert_eq!(resolve_locale("xx-YY"), "en-US");
-
-        for key in [
-            "tray.lan",
-            "tray.bluetooth",
-            "tray.connected",
-            "tray.phone",
-            "tray.notConnected",
-            "tray.openApp",
-            "tray.mirrorScreen",
-            "tray.clipboardSync",
-            "tray.appRelay",
-            "tray.openReceived",
-            "tray.disconnect",
-            "tray.quitDaemon",
-        ] {
-            assert_ne!(lookup_tray("en-US", key), key);
-            assert_ne!(lookup_tray("zh-CN", key), key);
-        }
-        assert_eq!(lookup_tray("en-US", "tray.openApp"), "Open HyperClix");
     }
 }

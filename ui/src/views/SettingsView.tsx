@@ -302,6 +302,23 @@ export function SettingsView({
               className="ln-switch shrink-0"
             />
           </div>
+
+          <div className="p-3.5 flex items-center justify-between gap-4">
+            <div className="min-w-0">
+              <div className="font-medium">{t('settings.notifyOnReceive')}</div>
+              <div className="text-[11px] mt-0.5" style={{ color: 'var(--hc-text-subtle)' }}>
+                {t('settings.notifyOnReceiveHint')}
+              </div>
+            </div>
+            <button
+              type="button"
+              data-on={config.notify_on_receive}
+              onClick={() =>
+                onSaveConfig({ ...config, notify_on_receive: !config.notify_on_receive })
+              }
+              className="ln-switch shrink-0"
+            />
+          </div>
         </div>
 
         {/* Network Interfaces */}
