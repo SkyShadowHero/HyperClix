@@ -13,14 +13,17 @@ hyperclix-media = { path = "../hyperclix-media", default-features = false }
 
 anyhow.workspace = true
 clap.workspace = true
-directories.workspace = true
 image.workspace = true
 ksni.workspace = true
 libc.workspace = true
+mime_guess.workspace = true
+notify-rust.workspace = true
+open.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+url.workspace = true
 uuid.workspace = true
 wl-clipboard-rs.workspace = true
 x11rb.workspace = true

@@ -1,13 +1,13 @@
 //! Persistent user configuration stored at `~/.config/hyperclix/config.json`.
 use anyhow::{Context, Result};
-use directories::ProjectDirs;
+use hyperclix_ipc::{DaemonSettings, paths};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     fs::{self, OpenOptions},
     io::Write,
     os::unix::fs::OpenOptionsExt,
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,6 +84,17 @@ impl Default for AppConfig {
     }
 }
 
+impl AppConfig {
+    pub(crate) fn daemon_settings(&self) -> DaemonSettings {
+        DaemonSettings {
+            received_dir: self.received_dir.trim().to_owned(),
+            received_flat: self.received_flat,
+            notify_on_receive: self.notify_on_receive,
+            language: self.language.trim().to_owned(),
+        }
+    }
+}
+
 fn default_hostname() -> String {
     if let Ok(name) = fs::read_to_string("/etc/hostname") {
         let trimmed = name.trim();
@@ -94,34 +105,12 @@ fn default_hostname() -> String {
     "Linux PC".into()
 }
 
-pub(crate) fn config_path() -> PathBuf {
-    if let Some(dirs) = ProjectDirs::from("xyz", "zeroform", "hyperclix") {
-        return dirs.config_dir().join("config.json");
-    }
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/tmp"));
-    home.join(".config/hyperclix/config.json")
-}
-
-pub(crate) fn logs_dir() -> PathBuf {
-    if let Some(dirs) = ProjectDirs::from("xyz", "zeroform", "hyperclix")
-        && let Some(state) = dirs.state_dir()
-    {
-        return state.join("logs");
-    }
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/tmp"));
-    home.join(".local/state/hyperclix/logs")
-}
-
 pub(crate) fn load_config() -> AppConfig {
-    load_config_from(&config_path())
+    load_config_from(&paths::config_path())
 }
 
 pub(crate) fn save_config(cfg: &AppConfig) -> Result<()> {
-    save_config_to(&config_path(), cfg)
+    save_config_to(&paths::config_path(), cfg)
 }
 
 fn load_config_from(path: &Path) -> AppConfig {

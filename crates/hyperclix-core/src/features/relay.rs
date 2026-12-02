@@ -7,7 +7,6 @@
 
 use std::{
     path::{Path, PathBuf},
-    process::{Command, Stdio},
     sync::{Arc, Mutex as StdMutex, RwLock},
     time::Duration,
 };
@@ -132,7 +131,7 @@ impl RelayMonitor {
         Screen::open_app(&self.session, &app.package, options).await
     }
 
-    /// Handle the last relayed Browser/Office/Intent payload locally via `xdg-open`.
+    /// Handle the last relayed Browser/Office/Intent payload locally via the system opener.
     /// Returns `Ok(None)` when the relay should fall back to opening an Android app window.
     pub async fn open_external_content(&self) -> Result<Option<RelayOpened>> {
         let Some(content) = self.state().content else {
@@ -170,7 +169,7 @@ impl RelayMonitor {
                     return Ok(Some(RelayOpened::External(uri)));
                 }
                 tracing::info!(
-                    "[relay] intent URI is not supported by xdg-open, fallback to app: {uri}"
+                    "[relay] intent URI is not supported by system opener, fallback to app: {uri}"
                 );
             }
         }
@@ -178,7 +177,7 @@ impl RelayMonitor {
     }
 
     /// Open the last relayed payload locally. Browser URLs and Office files are
-    /// launched with `xdg-open`; ordinary apps fall back to an app screen.
+    /// launched with the system opener; ordinary apps fall back to an app screen.
     pub async fn open(&self, options: AppOptions) -> Result<RelayOpened> {
         if let Some(opened) = self.open_external_content().await? {
             return Ok(opened);
@@ -286,208 +285,7 @@ async fn read_loop(
             }
         };
         for frame in frames {
-            match frame.message_type {
-                TYPE_SIMPLE_EVENT => match SimpleEventMsg::decode(frame.payload.as_slice()) {
-                    Ok(event) if event.event() == 16 => {
-                        let session_id = event.session_id();
-                        let reason = event.int_value();
-                        tracing::info!(
-                            "[relay] prepare advanced connection session={session_id} reason={reason} channel={}",
-                            channel.id()
-                        );
-                        let response = simple_event(session_id, 17, 1);
-                        if let Err(error) = channel.send(&response).await {
-                            tracing::warn!(
-                                "[relay] prepare response failed session={session_id} error={error:#}",
-                            );
-                        } else {
-                            tracing::info!(
-                                "[relay] prepare accepted session={session_id} reason={reason}",
-                            );
-                        }
-                        if reason == 1 {
-                            if let Err(error) = channel.send(&open_mirror_from_send_app()).await {
-                                tracing::warn!(
-                                    "[relay] send-app ScreenAction failed session={session_id} error={error:#}",
-                                );
-                            } else {
-                                tracing::info!(
-                                    "[relay] send-app ScreenAction sent session={session_id}",
-                                );
-                            }
-                        }
-                        match reason {
-                            2 => runtime.emit(RelayEvent::MirrorRequested { session_id }),
-                            // reason=1: the phone creates the app screen after
-                            // the ScreenAction; the PC attaches to it.
-                            1 => runtime.emit(RelayEvent::AttachRequested { session_id }),
-                            _ => {}
-                        }
-                    }
-                    Ok(event) => tracing::debug!(
-                        "[relay] ignore SimpleEvent event={} session={} value={}",
-                        event.event(),
-                        event.session_id(),
-                        event.int_value()
-                    ),
-                    Err(error) => tracing::warn!(
-                        "[relay] SimpleEvent parse failed bytes={} error={error:#}",
-                        frame.payload.len()
-                    ),
-                },
-                TYPE_RELAY_APP => match RelayApplication::decode(frame.payload.as_slice()) {
-                    Ok(application) => {
-                        tracing::debug!(
-                            "[relay] recv RelayApplication bytes={} package={} name={} kind={} is_relay={} hide_icon={} no_icon={} sub_screen={} handoff={} pin={} unregister={} icon_bytes={} start={} send={}",
-                            frame.payload.len(),
-                            application.process_name(),
-                            application.app_name(),
-                            application.kind(),
-                            application.is_relay(),
-                            application.is_hide_icon(),
-                            application.no_icon(),
-                            application.support_sub_screen(),
-                            application.support_handoff(),
-                            application.support_pin(),
-                            application.unregister_relay(),
-                            application.app_icon().len(),
-                            application
-                                .track_time
-                                .as_ref()
-                                .map_or(0, |time| time.start_time()),
-                            application
-                                .track_time
-                                .as_ref()
-                                .map_or(0, |time| time.send_time()),
-                        );
-                        apply_application(&runtime, application);
-                    }
-                    Err(error) => {
-                        tracing::warn!(
-                            "[relay] RelayApplication parse failed bytes={} error={error:#}",
-                            frame.payload.len()
-                        );
-                        runtime.emit(RelayEvent::Error(format!(
-                            "failed to decode app relay message: {error:#}"
-                        )));
-                    }
-                },
-                TYPE_RELAY_BROWSER => match RelayBrowser::decode(frame.payload.as_slice()) {
-                    Ok(browser) => {
-                        let session_id = browser.session_id();
-                        let url_type = browser.url_type();
-                        let cookie_len = browser.cookie().len();
-                        let url = browser.url.unwrap_or_default();
-                        let package = browser.package.unwrap_or_default();
-                        tracing::info!(
-                            "[relay] recv RelayBrowser bytes={} package={package} url_type={url_type} url={url} cookie_len={cookie_len} targets={:?} session={session_id}",
-                            frame.payload.len(),
-                            browser.target_packages,
-                        );
-                        let content = RelayContent::Browser {
-                            url,
-                            url_type,
-                            cookie_len,
-                            targets: browser.target_packages,
-                            package,
-                            session_id,
-                        };
-                        apply_content(&runtime, content, session_id, &channel).await;
-                    }
-                    Err(error) => {
-                        tracing::warn!(
-                            "[relay] RelayBrowser parse failed bytes={} error={error:#}",
-                            frame.payload.len()
-                        );
-                        runtime.emit(RelayEvent::Error(format!(
-                            "failed to decode browser relay message: {error:#}"
-                        )));
-                    }
-                },
-                TYPE_RELAY_OFFICE => match RelayOffice::decode(frame.payload.as_slice()) {
-                    Ok(office) => {
-                        let session_id = office.session_id();
-                        let office_type = office.office_type();
-                        let size = office.download_size();
-                        let progress_page = office.progress_page();
-                        let progress_range = office.progress_range();
-                        let use_adv = office.use_adv();
-                        let url = office.download_url.unwrap_or_default();
-                        let path = office.download_path.unwrap_or_default();
-                        let progress_string = office.progress_string.unwrap_or_default();
-                        let package = office.package.unwrap_or_default();
-                        tracing::info!(
-                            "[relay] recv RelayOffice bytes={} package={package} office_type={office_type} url={url} path={path} size={size} progress_page={progress_page} progress_range={progress_range} progress={progress_string} session={session_id} use_adv={use_adv}",
-                            frame.payload.len(),
-                        );
-                        let content = RelayContent::Office {
-                            office_type,
-                            url,
-                            path,
-                            size,
-                            progress_page,
-                            progress_range,
-                            progress_string,
-                            package,
-                            session_id,
-                        };
-                        apply_content(&runtime, content, session_id, &channel).await;
-                    }
-                    Err(error) => {
-                        tracing::warn!(
-                            "[relay] RelayOffice parse failed bytes={} error={error:#}",
-                            frame.payload.len()
-                        );
-                        runtime.emit(RelayEvent::Error(format!(
-                            "failed to decode WPS relay message: {error:#}"
-                        )));
-                    }
-                },
-                TYPE_RELAY_APP_INTENT => match RelayAppIntent::decode(frame.payload.as_slice()) {
-                    Ok(intent) => {
-                        let session_id = intent.session_id();
-                        let signature_len = intent.signature().len();
-                        let uri = intent.uri.unwrap_or_default();
-                        let package = intent.package.unwrap_or_default();
-                        tracing::info!(
-                            "[relay] recv RelayAppIntent bytes={} package={package} uri={uri} targets={:?} signature_len={signature_len} session={session_id}",
-                            frame.payload.len(),
-                            intent.target_packages,
-                        );
-                        let content = RelayContent::Intent {
-                            uri,
-                            signature_len,
-                            targets: intent.target_packages,
-                            package,
-                            session_id,
-                        };
-                        apply_content(&runtime, content, session_id, &channel).await;
-                    }
-                    Err(error) => {
-                        tracing::warn!(
-                            "[relay] RelayAppIntent parse failed bytes={} error={error:#}",
-                            frame.payload.len()
-                        );
-                        runtime.emit(RelayEvent::Error(format!(
-                            "failed to decode app intent relay message: {error:#}"
-                        )));
-                    }
-                },
-                other => {
-                    if other != 6 || !frame.payload.is_empty() {
-                        let preview_len = frame.payload.len().min(64);
-                        let hex: String = frame.payload[..preview_len]
-                            .iter()
-                            .map(|b| format!("{b:02x}"))
-                            .collect();
-                        tracing::debug!(
-                            "[relay] ignore cast message type={} bytes={} hex={hex}",
-                            other,
-                            frame.payload.len()
-                        );
-                    }
-                }
-            }
+            dispatch_relay_frame(&runtime, &channel, frame.message_type, &frame.payload).await;
         }
     };
     {
@@ -506,6 +304,235 @@ async fn read_loop(
         state.link_kind = None;
     }
     runtime.emit(RelayEvent::Closed(close_reason));
+}
+
+async fn dispatch_relay_frame(
+    runtime: &Arc<RelayRuntime>,
+    channel: &Channel,
+    message_type: u8,
+    payload: &[u8],
+) {
+    match message_type {
+        TYPE_SIMPLE_EVENT => handle_simple_event(runtime, channel, payload).await,
+        TYPE_RELAY_APP => handle_relay_app(runtime, payload),
+        TYPE_RELAY_BROWSER => handle_relay_browser(runtime, channel, payload).await,
+        TYPE_RELAY_OFFICE => handle_relay_office(runtime, channel, payload).await,
+        TYPE_RELAY_APP_INTENT => handle_relay_intent(runtime, channel, payload).await,
+        other => log_ignored_frame(other, payload),
+    }
+}
+
+async fn handle_simple_event(runtime: &RelayRuntime, channel: &Channel, payload: &[u8]) {
+    let event = match SimpleEventMsg::decode(payload) {
+        Ok(event) => event,
+        Err(error) => {
+            tracing::warn!(
+                "[relay] SimpleEvent parse failed bytes={} error={error:#}",
+                payload.len()
+            );
+            return;
+        }
+    };
+    if event.event() != 16 {
+        tracing::debug!(
+            "[relay] ignore SimpleEvent event={} session={} value={}",
+            event.event(),
+            event.session_id(),
+            event.int_value()
+        );
+        return;
+    }
+    let session_id = event.session_id();
+    let reason = event.int_value();
+    tracing::info!(
+        "[relay] prepare advanced connection session={session_id} reason={reason} channel={}",
+        channel.id()
+    );
+    if let Err(error) = channel.send(&simple_event(session_id, 17, 1)).await {
+        tracing::warn!("[relay] prepare response failed session={session_id} error={error:#}");
+    } else {
+        tracing::info!("[relay] prepare accepted session={session_id} reason={reason}");
+    }
+    if reason == 1 {
+        if let Err(error) = channel.send(&open_mirror_from_send_app()).await {
+            tracing::warn!(
+                "[relay] send-app ScreenAction failed session={session_id} error={error:#}"
+            );
+        } else {
+            tracing::info!("[relay] send-app ScreenAction sent session={session_id}");
+        }
+    }
+    match reason {
+        2 => runtime.emit(RelayEvent::MirrorRequested { session_id }),
+        // reason=1: the phone creates the app screen after the ScreenAction; the PC attaches to it.
+        1 => runtime.emit(RelayEvent::AttachRequested { session_id }),
+        _ => {}
+    }
+}
+
+fn handle_relay_app(runtime: &RelayRuntime, payload: &[u8]) {
+    let application = match RelayApplication::decode(payload) {
+        Ok(app) => app,
+        Err(error) => {
+            tracing::warn!(
+                "[relay] RelayApplication parse failed bytes={} error={error:#}",
+                payload.len()
+            );
+            runtime.emit(RelayEvent::Error(format!(
+                "failed to decode app relay message: {error:#}"
+            )));
+            return;
+        }
+    };
+    tracing::debug!(
+        "[relay] recv RelayApplication bytes={} package={} name={} kind={} is_relay={} hide_icon={} no_icon={} sub_screen={} handoff={} pin={} unregister={} icon_bytes={} start={} send={}",
+        payload.len(),
+        application.process_name(),
+        application.app_name(),
+        application.kind(),
+        application.is_relay(),
+        application.is_hide_icon(),
+        application.no_icon(),
+        application.support_sub_screen(),
+        application.support_handoff(),
+        application.support_pin(),
+        application.unregister_relay(),
+        application.app_icon().len(),
+        application
+            .track_time
+            .as_ref()
+            .map_or(0, |time| time.start_time()),
+        application
+            .track_time
+            .as_ref()
+            .map_or(0, |time| time.send_time()),
+    );
+    apply_application(runtime, application);
+}
+
+async fn handle_relay_browser(runtime: &Arc<RelayRuntime>, channel: &Channel, payload: &[u8]) {
+    let browser = match RelayBrowser::decode(payload) {
+        Ok(browser) => browser,
+        Err(error) => {
+            tracing::warn!(
+                "[relay] RelayBrowser parse failed bytes={} error={error:#}",
+                payload.len()
+            );
+            runtime.emit(RelayEvent::Error(format!(
+                "failed to decode browser relay message: {error:#}"
+            )));
+            return;
+        }
+    };
+    let session_id = browser.session_id();
+    let url_type = browser.url_type();
+    let cookie_len = browser.cookie().len();
+    let url = browser.url.unwrap_or_default();
+    let package = browser.package.unwrap_or_default();
+    tracing::info!(
+        "[relay] recv RelayBrowser bytes={} package={package} url_type={url_type} url={url} cookie_len={cookie_len} targets={:?} session={session_id}",
+        payload.len(),
+        browser.target_packages,
+    );
+    let content = RelayContent::Browser {
+        url,
+        url_type,
+        cookie_len,
+        targets: browser.target_packages,
+        package,
+        session_id,
+    };
+    apply_content(runtime, content, session_id, channel).await;
+}
+
+async fn handle_relay_office(runtime: &Arc<RelayRuntime>, channel: &Channel, payload: &[u8]) {
+    let office = match RelayOffice::decode(payload) {
+        Ok(office) => office,
+        Err(error) => {
+            tracing::warn!(
+                "[relay] RelayOffice parse failed bytes={} error={error:#}",
+                payload.len()
+            );
+            runtime.emit(RelayEvent::Error(format!(
+                "failed to decode WPS relay message: {error:#}"
+            )));
+            return;
+        }
+    };
+    let session_id = office.session_id();
+    let office_type = office.office_type();
+    let size = office.download_size();
+    let progress_page = office.progress_page();
+    let progress_range = office.progress_range();
+    let use_adv = office.use_adv();
+    let url = office.download_url.unwrap_or_default();
+    let path = office.download_path.unwrap_or_default();
+    let progress_string = office.progress_string.unwrap_or_default();
+    let package = office.package.unwrap_or_default();
+    tracing::info!(
+        "[relay] recv RelayOffice bytes={} package={package} office_type={office_type} url={url} path={path} size={size} progress_page={progress_page} progress_range={progress_range} progress={progress_string} session={session_id} use_adv={use_adv}",
+        payload.len(),
+    );
+    let content = RelayContent::Office {
+        office_type,
+        url,
+        path,
+        size,
+        progress_page,
+        progress_range,
+        progress_string,
+        package,
+        session_id,
+    };
+    apply_content(runtime, content, session_id, channel).await;
+}
+
+async fn handle_relay_intent(runtime: &Arc<RelayRuntime>, channel: &Channel, payload: &[u8]) {
+    let intent = match RelayAppIntent::decode(payload) {
+        Ok(intent) => intent,
+        Err(error) => {
+            tracing::warn!(
+                "[relay] RelayAppIntent parse failed bytes={} error={error:#}",
+                payload.len()
+            );
+            runtime.emit(RelayEvent::Error(format!(
+                "failed to decode app intent relay message: {error:#}"
+            )));
+            return;
+        }
+    };
+    let session_id = intent.session_id();
+    let signature_len = intent.signature().len();
+    let uri = intent.uri.unwrap_or_default();
+    let package = intent.package.unwrap_or_default();
+    tracing::info!(
+        "[relay] recv RelayAppIntent bytes={} package={package} uri={uri} targets={:?} signature_len={signature_len} session={session_id}",
+        payload.len(),
+        intent.target_packages,
+    );
+    let content = RelayContent::Intent {
+        uri,
+        signature_len,
+        targets: intent.target_packages,
+        package,
+        session_id,
+    };
+    apply_content(runtime, content, session_id, channel).await;
+}
+
+fn log_ignored_frame(message_type: u8, payload: &[u8]) {
+    if message_type == 6 && payload.is_empty() {
+        return;
+    }
+    let preview_len = payload.len().min(64);
+    let hex: String = payload[..preview_len]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    tracing::debug!(
+        "[relay] ignore cast message type={message_type} bytes={} hex={hex}",
+        payload.len()
+    );
 }
 
 fn apply_application(runtime: &RelayRuntime, application: RelayApplication) {
@@ -659,19 +686,8 @@ fn is_network_url(value: &str) -> bool {
 
 fn open_external(target: &str) -> Result<()> {
     ensure!(!target.is_empty(), "open target is empty");
-    let mut command = Command::new("xdg-open");
-    command
-        .arg(target)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    let mut child = command
-        .spawn()
-        .with_context(|| format!("failed to spawn xdg-open: {target}"))?;
-    tracing::info!("[relay] xdg-open pid={} target={target}", child.id());
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
+    open::that_detached(target).with_context(|| format!("failed to open relay target: {target}"))?;
+    tracing::info!("[relay] opened target={target}");
     Ok(())
 }
 

@@ -1,0 +1,224 @@
+//! D-Bus account management and environment check handlers.
+
+use crate::{
+    account::{
+        account_summary, dbus_err, parse_profile, parse_region, record_summary, resolve_account_id,
+    },
+    native_clipboard::NativeMonitor,
+    state::HyperClixDaemon,
+};
+use hyperclix_core::{AccountStore, QrLogin, discovery};
+use hyperclix_ipc::{AccountSummary, EnvCheckDto, QrLoginInfo};
+use zbus::fdo;
+
+impl HyperClixDaemon {
+    pub(super) async fn handle_list_accounts(&self) -> fdo::Result<String> {
+        let store = AccountStore::default_store();
+        let active_id = store.active_id().map_err(dbus_err)?;
+        let records = store.list().map_err(dbus_err)?;
+        let summaries: Vec<AccountSummary> = records
+            .iter()
+            .map(|r| record_summary(&store, r, active_id.as_deref()))
+            .collect();
+        serde_json::to_string(&summaries).map_err(dbus_err)
+    }
+
+    pub(super) async fn handle_account_info(&self) -> fdo::Result<String> {
+        let st = self.state.lock().await;
+        let summary = st.account.as_ref().map(|a| account_summary(a, true));
+        serde_json::to_string(&summary).map_err(dbus_err)
+    }
+
+    pub(super) async fn handle_load_account(&self, selector: &str) -> fdo::Result<String> {
+        let store = AccountStore::default_store();
+        let id = resolve_account_id(&store, selector)?;
+        let (_record, account) = store.load(&id).await.map_err(dbus_err)?;
+        let summary = account_summary(&account, true);
+        self.state.lock().await.account = Some(account);
+        serde_json::to_string(&summary).map_err(dbus_err)
+    }
+
+    pub(super) async fn handle_register_account(&self, selector: &str) -> fdo::Result<String> {
+        let store = AccountStore::default_store();
+        let id = resolve_account_id(&store, selector)?;
+        let (_record, account) = store.register_existing(&id).await.map_err(dbus_err)?;
+        let summary = account_summary(&account, true);
+        self.state.lock().await.account = Some(account);
+        serde_json::to_string(&summary).map_err(dbus_err)
+    }
+
+    pub(super) async fn handle_remove_account(&self, id: &str) -> fdo::Result<()> {
+        {
+            let st = self.state.lock().await;
+            if st.session.is_some() {
+                return Err(fdo::Error::Failed(
+                    "disconnect from phone before removing account".into(),
+                ));
+            }
+        }
+        let store = AccountStore::default_store();
+        store.remove(id).map_err(dbus_err)?;
+        let mut st = self.state.lock().await;
+        if st.account.as_ref().is_some_and(|a| a.account_key() == id) {
+            st.account = None;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn handle_begin_qr_login(
+        &self,
+        profile: &str,
+        region: &str,
+        locale: &str,
+    ) -> fdo::Result<String> {
+        let profile = parse_profile(profile)?;
+        let region = parse_region(region)?;
+        let store = AccountStore::default_store();
+        let staging = store.new_staging_dir().map_err(dbus_err)?;
+        let (my_gen, prev_staging) = {
+            let mut st = self.state.lock().await;
+            st.login_gen = st.login_gen.wrapping_add(1);
+            let my_gen = st.login_gen;
+            if let Some(prev) = st.login_task.take() {
+                prev.abort();
+            }
+            (my_gen, st.login_staging.take())
+        };
+        if let Some(dir) = prev_staging {
+            let _ = tokio::fs::remove_dir_all(dir).await;
+        }
+        let login = match QrLogin::begin_with_options(&staging, "miconnect", region, locale).await {
+            Ok(login) => login,
+            Err(err) => {
+                let _ = tokio::fs::remove_dir_all(&staging).await;
+                return Err(dbus_err(err));
+            }
+        };
+        let info = QrLoginInfo {
+            image_path: login.image_path.display().to_string(),
+            expires_in_secs: login.expires_in.as_secs(),
+        };
+        let info_json = match serde_json::to_string(&info) {
+            Ok(json) => json,
+            Err(err) => {
+                let _ = tokio::fs::remove_dir_all(&staging).await;
+                return Err(dbus_err(err));
+            }
+        };
+        let superseded_staging = {
+            let mut st = self.state.lock().await;
+            if st.login_gen != my_gen {
+                Some(staging)
+            } else {
+                let daemon = self.clone();
+                let staging_for_task = staging.clone();
+                let task = tokio::spawn(async move {
+                    let (ok, message) = match login.wait().await {
+                        Ok(creds) => match store
+                            .complete_login(&staging_for_task, &creds, profile)
+                            .await
+                        {
+                            Ok((record, account)) => {
+                                let mut st = daemon.state.lock().await;
+                                if st.login_gen == my_gen {
+                                    st.account = Some(account);
+                                }
+                                (true, record.display_name())
+                            }
+                            Err(err) => (
+                                false,
+                                format!("authorization saved, but certificate issuance failed: {err:#}"),
+                            ),
+                        },
+                        Err(err) => {
+                            let _ = tokio::fs::remove_dir_all(&staging_for_task).await;
+                            (false, format!("{err:#}"))
+                        }
+                    };
+                    let is_current = {
+                        let mut st = daemon.state.lock().await;
+                        if st.login_gen == my_gen {
+                            st.login_task = None;
+                            st.login_staging = None;
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if is_current && let Some(em) = daemon.emitter() {
+                        let _ = HyperClixDaemon::login_finished(&em, ok, &message).await;
+                    }
+                });
+                st.login_task = Some(task.abort_handle());
+                st.login_staging = Some(staging);
+                None
+            }
+        };
+        if let Some(dir) = superseded_staging {
+            let _ = tokio::fs::remove_dir_all(dir).await;
+            return Err(fdo::Error::Failed(
+                "login request superseded or cancelled".into(),
+            ));
+        }
+        Ok(info_json)
+    }
+
+    pub(super) async fn handle_cancel_qr_login(&self) -> fdo::Result<()> {
+        self.cleanup_login().await;
+        Ok(())
+    }
+
+    pub(super) async fn handle_check_environment(&self) -> fdo::Result<String> {
+        let wifi_interfaces = discovery::wireless_interfaces();
+        let probe_ifaces = wifi_interfaces.clone();
+        let wifi_conc = tokio::task::spawn_blocking(move || {
+            hyperclix_core::probe_wifi_concurrency(&probe_ifaces)
+        })
+        .await
+        .unwrap_or_else(|_| hyperclix_core::WifiConcurrencyInfo {
+            max_managed_concurrent: 1,
+            max_channels: 1,
+            supports_concurrent_p2p: false,
+            detail: "unable to probe Wi-Fi concurrency; OTHER_PC (21) recommended".into(),
+        });
+        let p2p_available = wifi_conc.supports_concurrent_p2p;
+
+        let (bluetooth_ok, bluetooth_detail) = match zbus::Connection::system().await {
+            Ok(sys) => {
+                match zbus::Proxy::new(&sys, "org.bluez", "/", "org.freedesktop.DBus.ObjectManager")
+                    .await
+                {
+                    Ok(proxy) => match proxy.call_method("GetManagedObjects", &()).await {
+                        Ok(_) => (true, String::new()),
+                        Err(err) => (false, format!("BlueZ not responding: {err}")),
+                    },
+                    Err(err) => (false, format!("unable to reach BlueZ: {err}")),
+                }
+            }
+            Err(err) => (false, format!("unable to connect to System D-Bus: {err}")),
+        };
+
+        let (wayland_clipboard_ok, wayland_clipboard_detail) =
+            tokio::task::spawn_blocking(NativeMonitor::probe_available)
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!("{e}")))
+                .map_or_else(
+                    |err| (false, format!("{err:#}")),
+                    |detail| (true, detail),
+                );
+
+        let dto = EnvCheckDto {
+            daemon_ok: true,
+            bluetooth_ok,
+            bluetooth_detail,
+            wifi_interfaces,
+            max_managed_concurrent: wifi_conc.max_managed_concurrent,
+            wifi_concurrent_p2p_ok: wifi_conc.supports_concurrent_p2p,
+            wifi_concurrency_detail: wifi_conc.detail,
+            p2p_available,
+            wayland_clipboard_ok,
+            wayland_clipboard_detail,
+        };
+        serde_json::to_string(&dto).map_err(dbus_err)
+    }
+}

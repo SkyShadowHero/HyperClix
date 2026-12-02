@@ -109,7 +109,7 @@ export function LogsView({ logs, logLevel, onChangeLogLevel, onClear }: LogsView
 
   const handleOpenLogsDir = async () => {
     const dir = await api.getLogsDir();
-    await api.openPathInShell(dir);
+    await api.openDir(dir);
   };
 
   return (

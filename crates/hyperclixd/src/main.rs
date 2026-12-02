@@ -99,7 +99,6 @@ async fn main() -> Result<()> {
     };
     let (mut daemon_state, mut shutdown_rx) = DaemonState::new(initial_account);
     daemon_state.log_buffer = log_buffer;
-    daemon_state.notifier = Some(notify::Notifier::start(bus.clone()));
     let daemon = HyperClixDaemon {
         state: Arc::new(Mutex::new(daemon_state)),
         bus: bus.clone(),

@@ -1,12 +1,11 @@
 //! Pure-Rust D-Bus `StatusNotifierItem` system tray hosted inside `hyperclixd`.
 //! Keeps quick status & controls available even when `hyperclix-ui` is closed.
 use crate::{i18n, state::HyperClixDaemon};
-use hyperclix_ipc::SessionSummary;
+use hyperclix_ipc::{SessionSummary, process};
 use ksni::{
     Category, Icon, MenuItem, Status, ToolTip, Tray, TrayMethods,
     menu::{CheckmarkItem, StandardItem},
 };
-use std::process::{Command, Stdio};
 
 pub(crate) struct HyperClixTray {
     daemon: HyperClixDaemon,
@@ -187,7 +186,12 @@ impl Tray for HyperClixTray {
                     this.runtime.spawn(async move {
                         let dir = daemon.state.lock().await.receive.borrow().dir.clone();
                         let _ = tokio::fs::create_dir_all(&dir).await;
-                        open_directory(&daemon.bus, &dir).await;
+                        if let Err(err) = open::that_detached(&dir) {
+                            tracing::warn!(
+                                "[hyperclixd] failed to open directory {}: {err}",
+                                dir.display()
+                            );
+                        }
                     });
                 }),
                 ..Default::default()
@@ -219,114 +223,17 @@ impl Tray for HyperClixTray {
     }
 }
 
-async fn open_directory_via_portal(
-    bus: &zbus::Connection,
-    dir: &std::path::Path,
-) -> anyhow::Result<()> {
-    use std::collections::HashMap;
-    use std::os::unix::fs::OpenOptionsExt;
-
-    let dir_path = dir.to_path_buf();
-    let file = tokio::task::spawn_blocking(move || {
-        std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_CLOEXEC)
-            .open(&dir_path)
-    })
-    .await??;
-    let owned: std::os::fd::OwnedFd = file.into();
-    let dbus_fd = zbus::zvariant::OwnedFd::from(owned);
-    let proxy = zbus::Proxy::new(
-        bus,
-        "org.freedesktop.portal.Desktop",
-        "/org/freedesktop/portal/desktop",
-        "org.freedesktop.portal.OpenURI",
-    )
-    .await?;
-    let options: HashMap<&str, zbus::zvariant::Value<'_>> = HashMap::new();
-    let _: zbus::zvariant::OwnedObjectPath =
-        proxy.call("OpenDirectory", &("", dbus_fd, options)).await?;
-    Ok(())
-}
-
-pub(crate) async fn open_directory(bus: &zbus::Connection, dir: &std::path::Path) {
-    if let Err(err) = open_directory_via_portal(bus, dir).await {
-        tracing::debug!(
-            "[hyperclixd] portal OpenDirectory failed ({err:#}); falling back to xdg-open"
-        );
-        match Command::new("xdg-open")
-            .arg(dir)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-        {
-            Ok(mut child) => {
-                std::thread::spawn(move || {
-                    let _ = child.wait();
-                });
-            }
-            Err(spawn_err) => {
-                tracing::warn!(
-                    "[hyperclixd] failed to open directory {} via xdg-open: {spawn_err}",
-                    dir.display()
-                );
-            }
-        }
-    }
-}
-
-fn ui_is_running() -> bool {
-    let lock_path = if let Some(runtime_dir) = std::env::var_os("XDG_RUNTIME_DIR") {
-        std::path::PathBuf::from(runtime_dir).join("hyperclix-ui.lock")
-    } else {
-        let uid = unsafe { libc::geteuid() };
-        std::env::temp_dir().join(format!("hyperclix-ui-{uid}.lock"))
-    };
-    let Ok(file) = std::fs::OpenOptions::new().read(true).open(&lock_path) else {
-        return false;
-    };
-    use std::os::fd::AsRawFd;
-    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-    if rc == 0 {
-        // Lock was free: no UI process holds it; dropping `file` releases immediately.
-        false
-    } else {
-        std::io::Error::last_os_error().kind() == std::io::ErrorKind::WouldBlock
-    }
-}
-
 async fn launch_or_activate_ui(daemon: &HyperClixDaemon, action: &str) {
-    if ui_is_running() {
+    if process::is_ui_running() {
         daemon.emit_ui_action(action).await;
         return;
     }
-    // Prefer sibling binary next to `hyperclixd` (dev/release builds), fallback to PATH.
-    let bin = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.join("hyperclix-ui")))
-        .filter(|p| p.is_file())
-        .unwrap_or_else(|| std::path::PathBuf::from("hyperclix-ui"));
     let arg = format!("--action={action}");
-    match Command::new(&bin)
-        .arg(&arg)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-    {
-        Ok(mut child) => {
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
-        }
-        Err(err) => {
-            tracing::warn!(
-                "[hyperclixd] failed to launch {}: {err}; falling back to D-Bus signal",
-                bin.display()
-            );
-            daemon.emit_ui_action(action).await;
-        }
+    if let Err(err) = process::spawn_sibling("hyperclix-ui", &[&arg]) {
+        tracing::warn!(
+            "[hyperclixd] failed to launch hyperclix-ui: {err:#}; falling back to D-Bus signal"
+        );
+        daemon.emit_ui_action(action).await;
     }
 }
 

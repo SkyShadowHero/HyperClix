@@ -198,6 +198,44 @@ impl Session {
         }
     }
 
+    async fn wait_ble_lan_info(
+        ble_session: &Self,
+        cancelled: &mut tokio::sync::watch::Receiver<bool>,
+    ) -> Result<(Option<crate::session::PeerLanInfo>, Option<String>)> {
+        let mut events = ble_session.events();
+        let mut lan_info = ble_session.peer_lan_info();
+        let mut disconnected_reason = None;
+        if lan_info.is_none() {
+            let wait = tokio::time::sleep(Duration::from_secs(3));
+            tokio::pin!(wait);
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = wait_cancelled(cancelled) => {
+                        let _ = ble_session.close().await;
+                        anyhow::bail!("connection cancelled");
+                    }
+                    _ = &mut wait => break,
+                    event = events.recv() => match event {
+                        Ok(SessionEvent::Networking { .. }) => {
+                            lan_info = ble_session.peer_lan_info();
+                            if lan_info.is_some() {
+                                break;
+                            }
+                        }
+                        Ok(SessionEvent::Disconnected(reason)) => {
+                            disconnected_reason = Some(reason);
+                            break;
+                        }
+                        Err(broadcast::error::RecvError::Closed) => break,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        Ok((lan_info, disconnected_reason))
+    }
+
     /// BLE → LAN flow: authenticates over unencrypted BLE L2CAP ATT, reads the
     /// phone's LAN KCP endpoint from `Networking` (fields 25/35/36), closes the
     /// bootstrap BLE link, resolves the same-subnet local NIC, and establishes
@@ -217,33 +255,7 @@ impl Session {
         };
         let ble_session =
             Self::connect_ble_cancellable(account, device, ble_options, cancelled.clone()).await?;
-        let mut events = ble_session.events();
-        let mut lan_info = ble_session.peer_lan_info();
-        if lan_info.is_none() {
-            let wait = tokio::time::sleep(Duration::from_secs(3));
-            tokio::pin!(wait);
-            loop {
-                tokio::select! {
-                    biased;
-                    _ = wait_cancelled(&mut cancelled) => {
-                        let _ = ble_session.close().await;
-                        anyhow::bail!("connection cancelled");
-                    }
-                    _ = &mut wait => break,
-                    event = events.recv() => match event {
-                        Ok(SessionEvent::Networking { .. }) => {
-                            lan_info = ble_session.peer_lan_info();
-                            if lan_info.is_some() {
-                                break;
-                            }
-                        }
-                        Ok(SessionEvent::Disconnected(_))
-                        | Err(broadcast::error::RecvError::Closed) => break,
-                        _ => {}
-                    }
-                }
-            }
-        }
+        let (lan_info, _) = Self::wait_ble_lan_info(&ble_session, &mut cancelled).await?;
         let endpoint_name = ble_session.inner.endpoint.name.clone();
         let endpoint_device_type = ble_session.inner.endpoint.device_type;
         if let Err(error) = ble_session.close().await {
@@ -344,38 +356,8 @@ impl Session {
 
         let ble_session =
             Self::connect_ble_cancellable(account, device, ble_options, cancelled.clone()).await?;
-
-        let mut events = ble_session.events();
-        let mut lan_info = ble_session.peer_lan_info();
-        let mut disconnected_reason: Option<String> = None;
-        if lan_info.is_none() {
-            let wait = tokio::time::sleep(Duration::from_secs(3));
-            tokio::pin!(wait);
-            loop {
-                tokio::select! {
-                    biased;
-                    _ = wait_cancelled(&mut cancelled) => {
-                        let _ = ble_session.close().await;
-                        anyhow::bail!("connection cancelled");
-                    }
-                    _ = &mut wait => break,
-                    event = events.recv() => match event {
-                        Ok(SessionEvent::Networking { .. }) => {
-                            lan_info = ble_session.peer_lan_info();
-                            if lan_info.is_some() {
-                                break;
-                            }
-                        }
-                        Ok(SessionEvent::Disconnected(reason)) => {
-                            disconnected_reason = Some(reason);
-                            break;
-                        }
-                        Err(broadcast::error::RecvError::Closed) => break,
-                        _ => {}
-                    }
-                }
-            }
-        }
+        let (lan_info, disconnected_reason) =
+            Self::wait_ble_lan_info(&ble_session, &mut cancelled).await?;
 
         if *cancelled.borrow() {
             let _ = ble_session.close().await;

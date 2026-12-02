@@ -3,6 +3,9 @@ use serde::{Deserialize, Serialize};
 use std::net::Ipv4Addr;
 
 mod client;
+pub mod logging;
+pub mod paths;
+pub mod process;
 pub use client::DaemonClient;
 
 /// Freedesktop / GTK4 Application ID.
@@ -23,6 +26,28 @@ pub const P2P_OBJECT_PATH: &str = "/xyz/zeroform/HyperClix/P2P";
 pub const P2P_INTERFACE: &str = "xyz.zeroform.HyperClix.P2P";
 /// Polkit action checked by `hyperclix-p2pd` before creating an isolated `hcp2pN` interface.
 pub const P2P_POLKIT_ACTION: &str = "xyz.zeroform.hyperclix.p2p.join";
+
+/// Daemon-relevant subset of `~/.config/hyperclix/config.json`, shared across
+/// `hyperclixd` and `hyperclix-ui` as a single source of truth.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DaemonSettings {
+    pub received_dir: String,
+    pub received_flat: bool,
+    pub notify_on_receive: bool,
+    pub language: String,
+}
+
+impl Default for DaemonSettings {
+    fn default() -> Self {
+        Self {
+            received_dir: String::new(),
+            received_flat: true,
+            notify_on_receive: true,
+            language: "auto".into(),
+        }
+    }
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AccountSummary {
@@ -51,6 +76,22 @@ pub struct SessionSummary {
     pub peer_name: String,
     pub clipboard_enabled: bool,
     pub relay_enabled: bool,
+}
+
+impl SessionSummary {
+    pub fn disconnected() -> Self {
+        Self {
+            connected: false,
+            state: "disconnected".into(),
+            link_kind: None,
+            local_ip: None,
+            peer_ip: None,
+            peer_port: None,
+            peer_name: String::new(),
+            clipboard_enabled: false,
+            relay_enabled: false,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -12,13 +12,8 @@ mod video_server;
 mod viewer;
 
 use commands::UiState;
-use hyperclix_ipc::DaemonClient;
-use std::{
-    fs::{File, OpenOptions},
-    os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
-    path::PathBuf,
-    sync::{Arc, atomic::AtomicBool},
-};
+use hyperclix_ipc::{DaemonClient, process};
+use std::sync::{Arc, atomic::AtomicBool};
 use tauri::{Emitter, Manager};
 use tokio::sync::Mutex;
 
@@ -28,31 +23,9 @@ fn parse_action_arg() -> Option<String> {
         .find_map(|arg| arg.strip_prefix("--action=").map(str::to_owned))
 }
 
-/// Hold an exclusive non-blocking flock on `$XDG_RUNTIME_DIR/hyperclix-ui.lock`
-/// (or a UID-scoped `0o600` lock file when `XDG_RUNTIME_DIR` is unset).
-/// Returns `None` if another UI instance is already running.
-fn acquire_instance_lock() -> Option<File> {
-    let lock_path = if let Some(runtime_dir) = std::env::var_os("XDG_RUNTIME_DIR") {
-        PathBuf::from(runtime_dir).join("hyperclix-ui.lock")
-    } else {
-        let uid = unsafe { libc::geteuid() };
-        std::env::temp_dir().join(format!("hyperclix-ui-{uid}.lock"))
-    };
-    let file = OpenOptions::new()
-        .create(true)
-        .read(true)
-        .write(true)
-        .truncate(false)
-        .mode(0o600)
-        .open(lock_path)
-        .ok()?;
-    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-    if rc == 0 { Some(file) } else { None }
-}
-
 fn main() {
     let requested_action = parse_action_arg();
-    let Some(_instance_lock) = acquire_instance_lock() else {
+    let Some(_instance_lock) = process::try_acquire_ui_lock() else {
         // Another HyperClix UI window is already open: signal it via hyperclixd and exit fast.
         let action = requested_action.unwrap_or_else(|| "show".into());
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -101,15 +74,7 @@ fn main() {
                 let state = handle.state::<UiState>();
                 match state.require_daemon().await {
                     Ok(client) => {
-                        if !startup_cfg.received_dir.trim().is_empty() {
-                            let _ = client
-                                .set_received_dir(startup_cfg.received_dir.trim())
-                                .await;
-                        }
-                        let _ = client.set_received_flat(startup_cfg.received_flat).await;
-                        let _ = client
-                            .set_notify_on_receive(startup_cfg.notify_on_receive)
-                            .await;
+                        let _ = client.apply_settings(&startup_cfg.daemon_settings()).await;
                     }
                     Err(err) => {
                         tracing::error!("[ui] failed to connect hyperclixd: {err}");
@@ -137,7 +102,7 @@ fn main() {
             commands::get_recent_logs,
             commands::get_log_level,
             commands::set_log_level,
-            commands::open_path_in_shell,
+            commands::open_dir,
             commands::list_accounts,
             commands::account_info,
             commands::load_account,
@@ -161,7 +126,6 @@ fn main() {
             commands::send_clipboard_text,
             commands::get_clipboard_history,
             commands::get_received_dir,
-            commands::set_received_dir,
             commands::list_apps,
             commands::send_files,
             commands::cancel_transfer,

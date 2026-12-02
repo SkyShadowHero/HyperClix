@@ -1,9 +1,9 @@
 //! Typed async Session D-Bus client for `hyperclixd` (`xyz.zeroform.HyperClix.Daemon`).
 use crate::{
     AccountSummary, BleDeviceDto, CameraStreamMeta, ClipboardHistoryEntry, DAEMON_BUS_NAME,
-    DAEMON_INTERFACE, DAEMON_OBJECT_PATH, DeviceEndpointDto, EnvCheckDto, InterfaceDto,
-    LogEntryDto, PhoneAppDto, QrLoginInfo, RelayOpenResult, RelayStateDto, ScreenInputDto,
-    ScreenStreamMeta, SessionSummary,
+    DAEMON_INTERFACE, DAEMON_OBJECT_PATH, DaemonSettings, DeviceEndpointDto, EnvCheckDto,
+    InterfaceDto, LogEntryDto, PhoneAppDto, QrLoginInfo, RelayOpenResult, RelayStateDto,
+    ScreenInputDto, ScreenStreamMeta, SessionSummary,
 };
 use anyhow::{Context, Result};
 use std::os::unix::net::UnixStream;
@@ -62,6 +62,11 @@ impl DaemonClient {
 
     pub async fn set_log_level(&self, level: &str) -> Result<String> {
         Ok(self.proxy().await?.call("SetLogLevel", &(level,)).await?)
+    }
+
+    pub async fn apply_settings(&self, settings: &DaemonSettings) -> Result<()> {
+        let json = serde_json::to_string(settings)?;
+        self.call_unit("ApplySettings", &(json,)).await
     }
 
     pub async fn list_accounts(&self) -> Result<Vec<AccountSummary>> {
@@ -254,18 +259,6 @@ impl DaemonClient {
         Ok(self.proxy().await?.call("GetReceivedDir", &()).await?)
     }
 
-    pub async fn set_received_dir(&self, path: &str) -> Result<()> {
-        self.call_unit("SetReceivedDir", &(path,)).await
-    }
-
-    pub async fn set_received_flat(&self, flat: bool) -> Result<()> {
-        self.call_unit("SetReceivedFlat", &(flat,)).await
-    }
-
-    pub async fn set_notify_on_receive(&self, enabled: bool) -> Result<()> {
-        self.call_unit("SetNotifyOnReceive", &(enabled,)).await
-    }
-
     pub async fn list_apps(&self) -> Result<Vec<PhoneAppDto>> {
         let raw: String = self.proxy().await?.call("ListApps", &()).await?;
         Ok(serde_json::from_str(&raw)?)
@@ -391,10 +384,6 @@ impl DaemonClient {
 
     pub async fn close_camera(&self, stream_id: &str) -> Result<()> {
         self.call_unit("CloseCamera", &(stream_id,)).await
-    }
-
-    pub async fn set_language(&self, language: &str) -> Result<()> {
-        self.call_unit("SetLanguage", &(language,)).await
     }
 
     pub fn connection(&self) -> &Connection {

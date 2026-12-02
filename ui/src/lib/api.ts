@@ -270,7 +270,7 @@ export const api = {
   getRecentLogs: () => invoke<LogEntryDto[]>('get_recent_logs'),
   getLogLevel: () => invoke<string>('get_log_level'),
   setLogLevel: (level: string) => invoke<string>('set_log_level', { level }),
-  openPathInShell: (path: string) => invoke<void>('open_path_in_shell', { path }),
+  openDir: (path: string) => invoke<void>('open_dir', { path }),
 
   listAccounts: () => invoke<AccountSummary[]>('list_accounts'),
   accountInfo: () => invoke<AccountSummary | null>('account_info'),
@@ -336,7 +336,6 @@ export const api = {
   getClipboardHistory: () => invoke<ClipboardHistoryEntry[]>('get_clipboard_history'),
 
   getReceivedDir: () => invoke<string>('get_received_dir'),
-  setReceivedDir: (path: string) => invoke<void>('set_received_dir', { path }),
   sendFiles: (paths: string[]) => invoke<string>('send_files', { paths }),
   cancelTransfer: (transferId: string) => invoke<void>('cancel_transfer', { transferId }),
 

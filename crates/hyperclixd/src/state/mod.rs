@@ -1,0 +1,424 @@
+//! Daemon state and core accessors.
+
+mod features;
+mod session;
+#[cfg(test)]
+mod tests;
+
+use crate::{clipboard_bridge::ClipboardBridge, i18n, tray::HyperClixTray};
+use hyperclix_core::{
+    Account, Session,
+    camera::CameraPreview,
+    clipboard::Clipboard,
+    desktop::Screen,
+    mishare::TransferTask,
+    paths,
+    proximity::BleDevice,
+    relay::RelayMonitor,
+};
+use hyperclix_ipc::{
+    ClipboardHistoryEntry, DAEMON_OBJECT_PATH, DaemonSettings, LogEntryDto, SessionSummary,
+};
+use hyperclix_media::WfdBridge;
+use std::{
+    collections::{BTreeMap, VecDeque},
+    path::PathBuf,
+    sync::{Arc, Mutex as StdMutex},
+};
+use tokio::{
+    sync::{Mutex, watch},
+    task::AbortHandle,
+};
+use zbus::{Connection, object_server::SignalEmitter};
+
+pub(crate) struct ActiveScreen {
+    pub screen: Screen,
+    pub bridge: Option<WfdBridge>,
+    pub audio_task: AbortHandle,
+    pub watcher_task: AbortHandle,
+}
+
+pub(crate) struct ActiveCamera {
+    pub preview: Arc<CameraPreview>,
+    pub bridge: Option<WfdBridge>,
+    pub watcher_task: AbortHandle,
+}
+
+pub(crate) struct DaemonState {
+    pub account: Option<Account>,
+    pub ble_cache: BTreeMap<String, BleDevice>,
+    pub session: Option<Session>,
+    pub session_id: u64,
+    pub connect_cancel: Option<watch::Sender<bool>>,
+    pub connect_seq: u64,
+    pub device_name: String,
+    pub receive: watch::Sender<ReceiveSettings>,
+    pub notify_on_receive: bool,
+    pub language: String,
+    pub shutdown_tx: watch::Sender<bool>,
+    pub tray: Option<ksni::Handle<HyperClixTray>>,
+    pub clipboard: Option<Clipboard>,
+    pub clipboard_bridge: Option<ClipboardBridge>,
+    pub clipboard_history: VecDeque<ClipboardHistoryEntry>,
+    pub relay: Option<RelayMonitor>,
+    pub relay_task: Option<(AbortHandle, Arc<()>)>,
+    pub receiver_stop: Option<watch::Sender<bool>>,
+    pub session_watcher: Option<AbortHandle>,
+    pub login_gen: u64,
+    pub login_task: Option<AbortHandle>,
+    pub login_staging: Option<PathBuf>,
+    pub transfers: BTreeMap<String, TransferTask>,
+    pub screens: BTreeMap<String, ActiveScreen>,
+    pub closing_screens: BTreeMap<String, watch::Receiver<bool>>,
+    pub cameras: BTreeMap<String, ActiveCamera>,
+    pub log_buffer: Arc<StdMutex<VecDeque<LogEntryDto>>>,
+}
+
+pub(crate) struct SessionResources {
+    pub session: Option<Session>,
+    pub clipboard: Option<Clipboard>,
+    pub clipboard_bridge: Option<ClipboardBridge>,
+    pub relay: Option<RelayMonitor>,
+    pub screens: BTreeMap<String, ActiveScreen>,
+    pub cameras: BTreeMap<String, ActiveCamera>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ReceiveSettings {
+    pub dir: PathBuf,
+    pub flat: bool,
+}
+
+pub(crate) fn load_daemon_settings_from(path: &std::path::Path) -> DaemonSettings {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+pub(crate) fn resolve_received_dir(raw: &str) -> anyhow::Result<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(paths::received_dir());
+    }
+    paths::expand_user_path(trimmed)
+}
+
+impl DaemonState {
+    pub(crate) fn new(account: Option<Account>) -> (Self, watch::Receiver<bool>) {
+        let cfg = load_daemon_settings_from(&paths::config_path());
+        let received_dir = resolve_received_dir(&cfg.received_dir).unwrap_or_else(|err| {
+            tracing::warn!(
+                "[hyperclixd] ignoring invalid received_dir `{}` in config: {err:#}",
+                cfg.received_dir
+            );
+            paths::received_dir()
+        });
+        let (receive, _) = watch::channel(ReceiveSettings {
+            dir: received_dir,
+            flat: cfg.received_flat,
+        });
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        (
+            Self {
+                account,
+                ble_cache: BTreeMap::new(),
+                session: None,
+                session_id: 0,
+                connect_cancel: None,
+                connect_seq: 0,
+                device_name: String::new(),
+                receive,
+                notify_on_receive: cfg.notify_on_receive,
+                language: i18n::resolve_locale(&cfg.language),
+                shutdown_tx,
+                tray: None,
+                clipboard: None,
+                clipboard_bridge: None,
+                clipboard_history: VecDeque::new(),
+                relay: None,
+                relay_task: None,
+                receiver_stop: None,
+                session_watcher: None,
+                login_gen: 0,
+                login_task: None,
+                login_staging: None,
+                transfers: BTreeMap::new(),
+                screens: BTreeMap::new(),
+                closing_screens: BTreeMap::new(),
+                cameras: BTreeMap::new(),
+                log_buffer: Arc::new(StdMutex::new(VecDeque::new())),
+            },
+            shutdown_rx,
+        )
+    }
+
+    /// Atomically detach all active session resources if `expected_id` is `None`
+    /// or matches `self.session_id`. Returns `None` without mutating state when a
+    /// stale `expected_id` does not match the current session generation.
+    pub(crate) fn take_session_if(&mut self, expected_id: Option<u64>) -> Option<SessionResources> {
+        if let Some(id) = expected_id
+            && self.session_id != id
+        {
+            return None;
+        }
+        self.session_id = self.session_id.wrapping_add(1);
+        if let Some(stop) = self.receiver_stop.take() {
+            stop.send_replace(true);
+        }
+        if let Some(task) = self.session_watcher.take() {
+            task.abort();
+        }
+        if let Some((task, _)) = self.relay_task.take() {
+            task.abort();
+        }
+        for task in self.transfers.values() {
+            task.cancel();
+        }
+        self.transfers.clear();
+        Some(SessionResources {
+            session: self.session.take(),
+            clipboard: self.clipboard.take(),
+            clipboard_bridge: self.clipboard_bridge.take(),
+            relay: self.relay.take(),
+            screens: std::mem::take(&mut self.screens),
+            cameras: std::mem::take(&mut self.cameras),
+        })
+    }
+}
+
+/// RAII guard for an in-flight connection/upgrade attempt so `connect_cancel` is
+/// cleared on completion, early return, or cancellation without clobbering newer attempts.
+pub(crate) struct ConnectGuard {
+    state: Arc<Mutex<DaemonState>>,
+    seq: u64,
+    cleared: bool,
+}
+
+impl ConnectGuard {
+    pub(crate) fn seq(&self) -> u64 {
+        self.seq
+    }
+
+    pub(crate) async fn finish(mut self) {
+        self.cleared = true;
+        let mut st = self.state.lock().await;
+        if st.connect_seq == self.seq {
+            st.connect_cancel = None;
+        }
+    }
+}
+
+impl Drop for ConnectGuard {
+    fn drop(&mut self) {
+        if self.cleared {
+            return;
+        }
+        if let Ok(mut st) = self.state.try_lock() {
+            if st.connect_seq == self.seq {
+                st.connect_cancel = None;
+            }
+        } else if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let state = self.state.clone();
+            let seq = self.seq;
+            handle.spawn(async move {
+                let mut st = state.lock().await;
+                if st.connect_seq == seq {
+                    st.connect_cancel = None;
+                }
+            });
+        }
+    }
+}
+
+/// Resolves once `cancelled` observes `true`.
+pub(crate) async fn wait_cancelled(cancelled: &mut watch::Receiver<bool>) {
+    if *cancelled.borrow_and_update() {
+        return;
+    }
+    loop {
+        if cancelled.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+        if *cancelled.borrow_and_update() {
+            return;
+        }
+    }
+}
+
+pub(crate) fn is_valid_mac_address(addr: &str) -> bool {
+    let mut parts = 0usize;
+    for octet in addr.split(':') {
+        if octet.len() != 2 || !octet.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return false;
+        }
+        parts += 1;
+    }
+    parts == 6
+}
+
+#[derive(Clone)]
+pub(crate) struct HyperClixDaemon {
+    pub state: Arc<Mutex<DaemonState>>,
+    pub bus: Connection,
+}
+
+impl HyperClixDaemon {
+    /// Register a new active connection attempt, cancelling any stale in-flight attempt.
+    pub(crate) async fn begin_connect(&self) -> (ConnectGuard, watch::Receiver<bool>) {
+        let (tx, rx) = watch::channel(false);
+        let seq = {
+            let mut st = self.state.lock().await;
+            if let Some(prev) = st.connect_cancel.replace(tx) {
+                prev.send_replace(true);
+            }
+            st.connect_seq = st.connect_seq.wrapping_add(1);
+            st.connect_seq
+        };
+        (
+            ConnectGuard {
+                state: self.state.clone(),
+                seq,
+                cleared: false,
+            },
+            rx,
+        )
+    }
+
+    /// Cancel any currently active connection or link-upgrade attempt.
+    pub(crate) async fn cancel_connect_attempt(&self) {
+        let mut st = self.state.lock().await;
+        if let Some(tx) = st.connect_cancel.take() {
+            tx.send_replace(true);
+        }
+    }
+
+    pub(crate) async fn cleanup_login(&self) {
+        let staging = {
+            let mut st = self.state.lock().await;
+            st.login_gen = st.login_gen.wrapping_add(1);
+            if let Some(task) = st.login_task.take() {
+                task.abort();
+            }
+            st.login_staging.take()
+        };
+        if let Some(dir) = staging {
+            let _ = tokio::fs::remove_dir_all(dir).await;
+        }
+    }
+
+    pub(crate) async fn require_session(&self) -> zbus::fdo::Result<Session> {
+        self.state
+            .lock()
+            .await
+            .session
+            .clone()
+            .ok_or_else(|| zbus::fdo::Error::Failed("not connected to phone".into()))
+    }
+
+    pub(crate) async fn require_session_with_id(&self) -> zbus::fdo::Result<(Session, u64)> {
+        let st = self.state.lock().await;
+        let session = st
+            .session
+            .clone()
+            .ok_or_else(|| zbus::fdo::Error::Failed("not connected to phone".into()))?;
+        Ok((session, st.session_id))
+    }
+
+    pub(crate) fn emitter(&self) -> Option<SignalEmitter<'_>> {
+        SignalEmitter::new(&self.bus, DAEMON_OBJECT_PATH).ok()
+    }
+
+    pub(crate) async fn emit_phase(&self, msg: &str) {
+        tracing::info!(target: "phase", "{msg}");
+    }
+
+    pub(crate) async fn emit_error(&self, msg: &str) {
+        tracing::error!(target: "daemon", "{msg}");
+        if let Some(em) = self.emitter() {
+            let _ = Self::error_occurred(&em, msg).await;
+        }
+    }
+
+    pub(crate) async fn request_shutdown(&self) {
+        self.state.lock().await.shutdown_tx.send_replace(true);
+    }
+
+    pub(crate) async fn emit_ui_action(&self, action: &str) {
+        if let Some(em) = self.emitter() {
+            let _ = Self::ui_action_requested(&em, action).await;
+        }
+    }
+
+    pub(crate) async fn emit_session_state(&self) {
+        let summary = self.build_session_summary().await;
+        let tray = self.state.lock().await.tray.clone();
+        if let Some(tray) = tray {
+            let tray_summary = summary.clone();
+            tray.update(move |t| t.update_summary(tray_summary)).await;
+        }
+        if let Ok(json) = serde_json::to_string(&summary)
+            && let Some(em) = self.emitter()
+        {
+            let _ = Self::session_state_changed(&em, &json).await;
+        }
+    }
+
+    pub(crate) async fn build_session_summary(&self) -> SessionSummary {
+        let st = self.state.lock().await;
+        match &st.session {
+            Some(session) => SessionSummary {
+                connected: true,
+                state: session.state().to_string(),
+                link_kind: session.link_kind().map(|k| format!("{k:?}")),
+                local_ip: (!session.local_ip().is_unspecified()).then(|| session.local_ip()),
+                peer_ip: (!session.peer_ip().is_unspecified()).then(|| session.peer_ip()),
+                peer_port: session.peer_port(),
+                peer_name: session.peer_short_id(),
+                clipboard_enabled: st.clipboard.is_some(),
+                relay_enabled: st.relay.is_some(),
+            },
+            None => SessionSummary::disconnected(),
+        }
+    }
+
+    pub(crate) async fn apply_daemon_settings(
+        &self,
+        settings: DaemonSettings,
+    ) -> zbus::fdo::Result<()> {
+        let dir = resolve_received_dir(&settings.received_dir)
+            .map_err(|err| zbus::fdo::Error::InvalidArgs(format!("{err:#}")))?;
+        tokio::fs::create_dir_all(&dir)
+            .await
+            .map_err(|err| zbus::fdo::Error::Failed(format!("{err:#}")))?;
+        let meta = tokio::fs::metadata(&dir)
+            .await
+            .map_err(|err| zbus::fdo::Error::Failed(format!("{err:#}")))?;
+        if !meta.is_dir() {
+            return Err(zbus::fdo::Error::InvalidArgs(
+                "specified path is not a directory".into(),
+            ));
+        }
+
+        let resolved_lang = i18n::resolve_locale(&settings.language);
+        let tray = {
+            let mut st = self.state.lock().await;
+            let next = ReceiveSettings {
+                dir,
+                flat: settings.received_flat,
+            };
+            if *st.receive.borrow() != next {
+                st.receive.send_replace(next);
+            }
+            st.notify_on_receive = settings.notify_on_receive;
+            let lang_changed = st.language != resolved_lang;
+            st.language = resolved_lang;
+            lang_changed.then(|| st.tray.clone()).flatten()
+        };
+        if let Some(tray) = tray {
+            let lang = settings.language;
+            tray.update(move |t| t.set_language(&lang)).await;
+        }
+        Ok(())
+    }
+}

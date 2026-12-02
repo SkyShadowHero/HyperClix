@@ -10,7 +10,6 @@ use hyperclix_ipc::{ClipboardContentDto, ClipboardFileDto, ClipboardHistoryEntry
 use sha2::{Digest, Sha256};
 use std::{
     io::Cursor,
-    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
@@ -380,95 +379,23 @@ fn summary(content: &ClipboardContent) -> String {
 }
 
 pub(crate) fn file_uri_to_path(uri: &str) -> Option<PathBuf> {
-    let rest = uri.strip_prefix("file://")?;
-    let encoded = if let Some(after_host) = rest.strip_prefix("localhost/") {
-        format!("/{after_host}")
-    } else if rest.starts_with('/') {
-        rest.to_owned()
-    } else {
-        return None;
-    };
-    let bytes = encoded.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
-        {
-            out.push((hi << 4) | lo);
-            i += 3;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    use std::os::unix::ffi::OsStringExt;
-    Some(PathBuf::from(std::ffi::OsString::from_vec(out)))
+    let url = url::Url::parse(uri).ok()?;
+    (url.scheme() == "file")
+        .then(|| url.to_file_path().ok())
+        .flatten()
 }
 
 pub(crate) fn path_to_file_uri(path: &Path) -> String {
-    let mut uri = String::from("file://");
-    for &b in path.as_os_str().as_bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'~') {
-            uri.push(b as char);
-        } else {
-            uri.push_str(&format!("%{b:02X}"));
-        }
-    }
-    uri
-}
-
-fn hex_val(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
+    url::Url::from_file_path(path)
+        .map(String::from)
+        .unwrap_or_default()
 }
 
 pub(crate) fn guess_mime_from_path(path: &Path) -> String {
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase());
-    let mime = match ext.as_deref() {
-        Some("png") => "image/png",
-        Some("jpg" | "jpeg") => "image/jpeg",
-        Some("gif") => "image/gif",
-        Some("webp") => "image/webp",
-        Some("bmp") => "image/bmp",
-        Some("svg") => "image/svg+xml",
-        Some("heic") => "image/heic",
-        Some("heif") => "image/heif",
-        Some("pdf") => "application/pdf",
-        Some("zip") => "application/zip",
-        Some("rar") => "application/rar",
-        Some("tar") => "application/x-tar",
-        Some("apk") => "application/vnd.android.package-archive",
-        Some("txt" | "md" | "log" | "rs" | "ts" | "js" | "json" | "toml" | "yaml" | "yml") => {
-            "text/plain"
-        }
-        Some("html" | "htm") => "text/html",
-        Some("css") => "text/css",
-        Some("csv") => "text/comma-separated-values",
-        Some("xml") => "text/xml",
-        Some("mp4" | "m4v") => "video/mp4",
-        Some("mkv" | "webm" | "mov") => "video/quicktime",
-        Some("mp3") => "audio/mpeg",
-        Some("wav") => "audio/x-wav",
-        Some("flac") => "audio/x-flac",
-        Some("ogg") => "audio/ogg",
-        Some("doc") => "application/msword",
-        Some("docx") => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        Some("xls") => "application/vnd.ms-excel",
-        Some("xlsx") => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        Some("ppt") => "application/vnd.ms-powerpoint",
-        Some("pptx") => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-        _ => "application/octet-stream",
-    };
-    mime.to_owned()
+    mime_guess::from_path(path)
+        .first_or_octet_stream()
+        .essence_str()
+        .to_owned()
 }
 
 #[cfg(test)]
@@ -495,7 +422,12 @@ mod tests {
             "application/pdf"
         );
         assert_eq!(
-            guess_mime_from_path(Path::new("unknown.xyz")),
+            guess_mime_from_path(Path::new("clip.mkv")),
+            "video/x-matroska"
+        );
+        assert_eq!(guess_mime_from_path(Path::new("clip.webm")), "video/webm");
+        assert_eq!(
+            guess_mime_from_path(Path::new("unknown.nonexistent_ext")),
             "application/octet-stream"
         );
     }
