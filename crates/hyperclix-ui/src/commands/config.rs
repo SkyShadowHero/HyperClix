@@ -302,6 +302,35 @@ pub(crate) async fn open_dir(path: String) -> Result<(), String> {
     tauri_plugin_opener::open_path(trimmed, None::<&str>).map_err(err_str)
 }
 
+#[tauri::command]
+pub(crate) async fn set_background_blur(app: AppHandle, enabled: bool) -> Result<(), String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let app_handle = app.clone();
+    app.run_on_main_thread(move || {
+        let _ = tx.send(crate::blur::apply(&app_handle, enabled));
+    })
+    .map_err(err_str)?;
+    let result = rx
+        .await
+        .map_err(|_| "background blur main-thread task was dropped".to_string())?;
+    if let Err(err) = &result {
+        tracing::warn!("[ui] background blur failed: {err}");
+    }
+    result
+}
+
+#[tauri::command]
+pub(crate) async fn background_blur_supported(app: AppHandle) -> Result<bool, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let app_handle = app.clone();
+    app.run_on_main_thread(move || {
+        let _ = tx.send(crate::blur::supported(&app_handle));
+    })
+    .map_err(err_str)?;
+    rx.await
+        .map_err(|_| "background blur support task was dropped".to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::is_newer_version;

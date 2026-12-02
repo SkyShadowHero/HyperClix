@@ -211,7 +211,7 @@ function MainApp() {
 
   if (!config) {
     return (
-      <div className="h-full w-full flex items-center justify-center text-xs" style={{ color: 'var(--hc-text-muted)' }}>
+      <div className="h-full w-full flex items-center justify-center text-xs" style={{ color: 'var(--hc-text-muted)', background: 'var(--hc-shell)' }}>
         {t('app.connectingService')}
       </div>
     );
@@ -250,7 +250,7 @@ function MainApp() {
   }
 
   return (
-    <div className="h-full w-full flex overflow-hidden relative" style={{ background: 'var(--hc-shell)' }}>
+    <div className="h-full w-full flex overflow-hidden relative" style={{ background: 'var(--hc-shell-bg)' }}>
       <Sidebar
         activeTab={activeTab}
         onSelectTab={setActiveTab}

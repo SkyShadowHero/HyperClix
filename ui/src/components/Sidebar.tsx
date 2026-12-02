@@ -102,10 +102,7 @@ export function Sidebar({
           : '';
 
   return (
-    <aside
-      className="w-[184px] shrink-0 flex flex-col px-2.5 py-2.5 relative"
-      style={{ background: 'var(--hc-shell)' }}
-    >
+    <aside className="ln-sidebar w-[184px] shrink-0 flex flex-col px-2.5 py-2.5 relative">
       {/* Top workspace/account switcher row (authentic Linear chrome) */}
       <div
         data-tauri-drag-region

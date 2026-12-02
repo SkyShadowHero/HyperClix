@@ -40,6 +40,7 @@ type AppActions = ReturnType<typeof useAppActions>;
 
 export interface AppContextValue extends ConnectionActions, AppActions {
   config: AppConfig | null;
+  backgroundBlurSupported: boolean | null;
   debugMode: boolean;
   showWizard: boolean;
   setShowWizard: Dispatch<SetStateAction<boolean>>;
@@ -89,6 +90,7 @@ const LogsToastContext = createContext<LogsToastContextValue | null>(null);
 export function AppProvider({ children }: { children: ReactNode }) {
   const { setLanguagePref } = useI18n();
   const [config, setConfig] = useState<AppConfig | null>(null);
+  const [backgroundBlurSupported, setBackgroundBlurSupported] = useState<boolean | null>(null);
   const [debugMode, setDebugMode] = useState(false);
   const [showWizard, setShowWizard] = useState(false);
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
@@ -215,6 +217,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setLanguagePref,
     setDebugMode,
     setConfig,
+    backgroundBlurSupported,
+    setBackgroundBlurSupported,
     setVersionInfo,
     setLogLevel,
     setLogs,
@@ -254,6 +258,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const appValue = useMemo<AppContextValue>(
     () => ({
       config,
+      backgroundBlurSupported,
       debugMode,
       showWizard,
       setShowWizard,
@@ -287,6 +292,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }),
     [
       config,
+      backgroundBlurSupported,
       debugMode,
       showWizard,
       activeTab,

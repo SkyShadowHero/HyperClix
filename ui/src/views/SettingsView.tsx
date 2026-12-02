@@ -10,6 +10,7 @@ export function SettingsView() {
   const { t } = useI18n();
   const {
     config,
+    backgroundBlurSupported,
     apps,
     receivedDir,
     interfaces,
@@ -44,6 +45,7 @@ export function SettingsView() {
       <div className="p-6 flex-1 overflow-y-auto space-y-3 text-xs">
         <GeneralSettingsSection
           config={config}
+          backgroundBlurSupported={backgroundBlurSupported}
           onSaveConfig={(next) => void handleSaveConfig(next)}
         />
 

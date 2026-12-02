@@ -26,6 +26,8 @@ pub(crate) struct AppConfig {
     pub onboarding_completed: bool,
     /// `"system"` | `"dark"` | `"light"`
     pub theme: String,
+    /// Blur the translucent shell behind the sidebar and window chrome (Wayland).
+    pub background_blur: bool,
     /// `"auto"` or locale code matching `ui/src/locales/<code>.json` (e.g. `"zh-CN"`, `"en-US"`).
     pub language: String,
     pub device_name: String,
@@ -61,6 +63,7 @@ impl Default for AppConfig {
             eula_accepted: false,
             onboarding_completed: false,
             theme: "system".into(),
+            background_blur: false,
             language: "auto".into(),
             device_name: default_hostname(),
             preferred_wifi_iface: String::new(),

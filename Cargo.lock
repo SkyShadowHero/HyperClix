@@ -2187,6 +2187,7 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "futures-util",
+ "gtk",
  "hyperclix-ipc",
  "hyperclix-media",
  "reqwest 0.12.28",
@@ -2200,6 +2201,9 @@ dependencies = [
  "tokio-tungstenite",
  "tracing",
  "uuid",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-sys",
  "zbus 5.19.0",
 ]
 

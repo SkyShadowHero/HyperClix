@@ -2,6 +2,7 @@
 //!
 //! Communicates exclusively with `hyperclixd` over Session D-Bus (`hyperclix-ipc`)
 //! and plays live video/audio streams from `OwnedFd` via `hyperclix-media` + WebGL2.
+mod blur;
 mod commands;
 mod config;
 mod daemon;
@@ -103,6 +104,8 @@ fn main() {
             commands::get_log_level,
             commands::set_log_level,
             commands::open_dir,
+            commands::set_background_blur,
+            commands::background_blur_supported,
             commands::list_accounts,
             commands::account_info,
             commands::load_account,

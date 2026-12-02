@@ -19,6 +19,8 @@ interface UseAppBootstrapParams {
   setLanguagePref: (lang: string) => void;
   setDebugMode: Dispatch<SetStateAction<boolean>>;
   setConfig: Dispatch<SetStateAction<AppConfig | null>>;
+  backgroundBlurSupported: boolean | null;
+  setBackgroundBlurSupported: Dispatch<SetStateAction<boolean | null>>;
   setVersionInfo: Dispatch<SetStateAction<AppVersionInfo | null>>;
   setLogLevel: Dispatch<SetStateAction<string>>;
   setLogs: Dispatch<SetStateAction<LogEntryDto[]>>;
@@ -43,6 +45,8 @@ export function useAppBootstrap({
   setLanguagePref,
   setDebugMode,
   setConfig,
+  backgroundBlurSupported,
+  setBackgroundBlurSupported,
   setVersionInfo,
   setLogLevel,
   setLogs,
@@ -68,6 +72,36 @@ export function useAppBootstrap({
     mq.addEventListener('change', onChange);
     return () => mq.removeEventListener('change', onChange);
   }, [config, setLanguagePref]);
+
+  // Probe Wayland support once so the Settings switch can disable itself instead
+  // of pretending blur is available on X11 / XWayland.
+  useEffect(() => {
+    let cancelled = false;
+    void api
+      .backgroundBlurSupported()
+      .then((supported) => {
+        if (!cancelled) setBackgroundBlurSupported(supported);
+      })
+      .catch((err) => {
+        if (!cancelled) setBackgroundBlurSupported(false);
+        console.error('[ui] background blur support probe failed:', err);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [setBackgroundBlurSupported]);
+
+  // Apply the Wayland background blur switch and the matching translucent shell.
+  const backgroundBlur = config?.background_blur;
+  useEffect(() => {
+    if (backgroundBlur === undefined || backgroundBlurSupported === null) return;
+    const enabled = backgroundBlur && backgroundBlurSupported;
+    document.documentElement.dataset.backgroundBlur = String(enabled);
+    void api.setBackgroundBlur(enabled).catch((err) => {
+      document.documentElement.dataset.backgroundBlur = 'false';
+      console.error('[ui] background blur unavailable:', err);
+    });
+  }, [backgroundBlur, backgroundBlurSupported]);
 
   // Bootstrap config + daemon state on mount
   useEffect(() => {
