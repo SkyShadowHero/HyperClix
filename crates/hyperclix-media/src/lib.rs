@@ -196,5 +196,5 @@ pub use wfd_bridge::WfdBridge;
 #[cfg(feature = "decode")]
 pub struct MediaPlayer {
     pub(crate) control: Arc<Control>,
-    decoder: Option<JoinHandle<()>>,
+    decoder: Mutex<Option<JoinHandle<()>>>,
 }

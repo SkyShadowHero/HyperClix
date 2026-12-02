@@ -128,12 +128,6 @@ impl MiShare {
         })
     }
 
-    /// Listen for and accept one file task from the connected phone, saving files
-    /// flat directly into `destination` (auto-numbering duplicates).
-    pub fn receive_files(&self, destination: PathBuf) -> TransferTask {
-        self.receive_files_with_mode(destination, true)
-    }
-
     /// Listen for and accept one file task from the connected phone.
     ///
     /// When `flat` is `true`, files are saved directly inside `destination`
@@ -245,22 +239,10 @@ async fn file_info(path: &Path, context: &TaskContext) -> Result<FileInfo> {
         .context("filename is empty")?
         .to_string_lossy()
         .into_owned();
-    let mime_type = match path
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "txt" | "log" => "text/plain",
-        "jpg" | "jpeg" => "image/jpeg",
-        "png" => "image/png",
-        "mp4" => "video/mp4",
-        "pdf" => "application/pdf",
-        "json" => "application/json",
-        _ => "application/octet-stream",
-    }
-    .to_owned();
+    let mime_type = mime_guess::from_path(path)
+        .first_or_octet_stream()
+        .essence_str()
+        .to_owned();
     Ok(FileInfo {
         name,
         size: metadata.len(),
@@ -303,11 +285,16 @@ fn task_directory(destination: &Path) -> Result<PathBuf> {
 }
 
 fn safe_name(name: &str) -> String {
-    let base = Path::new(name)
-        .file_name()
-        .map(|value| value.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "file".into());
-    if base.is_empty() { "file".into() } else { base }
+    let base = name.rsplit(['/', '\\']).next().unwrap_or("");
+    let cleaned: String = base.chars().filter(|c| !c.is_control()).collect();
+    let trimmed = cleaned
+        .trim_start_matches(|c: char| c.is_whitespace() || c == '.')
+        .trim_end();
+    if trimmed.is_empty() {
+        "file".into()
+    } else {
+        trimmed.to_owned()
+    }
 }
 
 struct Outgoing {
@@ -338,4 +325,29 @@ async fn prepare_outgoing(
         files: infos,
         offer_bytes,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::safe_name;
+
+    #[test]
+    fn sanitizes_traversal_dotfiles_and_control_characters() {
+        assert_eq!(safe_name("../../.bashrc"), "bashrc");
+        assert_eq!(safe_name(r"..\..\.profile"), "profile");
+        assert_eq!(safe_name(r"C:\Users\alice\dir\report.pdf"), "report.pdf");
+        assert_eq!(safe_name("/etc/passwd"), "passwd");
+        assert_eq!(safe_name(".ssh"), "ssh");
+        assert_eq!(safe_name("...hidden.txt"), "hidden.txt");
+        assert_eq!(safe_name(". .bashrc"), "bashrc");
+        assert_eq!(safe_name("."), "file");
+        assert_eq!(safe_name(".."), "file");
+        assert_eq!(safe_name("   ...   "), "file");
+        assert_eq!(safe_name(""), "file");
+        assert_eq!(safe_name("dir/"), "file");
+        assert_eq!(safe_name(r"dir\"), "file");
+        assert_eq!(safe_name("a\0b\nc\r\td.txt"), "abcd.txt");
+        assert_eq!(safe_name("photo 01.png"), "photo 01.png");
+        assert_eq!(safe_name("  photo 01.png  "), "photo 01.png");
+    }
 }

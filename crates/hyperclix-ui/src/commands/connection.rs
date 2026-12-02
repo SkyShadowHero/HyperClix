@@ -1,70 +1,26 @@
 //! Account management, device discovery, and session connection commands.
 
-use super::{QrLoginUiInfo, UiState, err_str};
+use super::{QrLoginUiInfo, UiState, daemon_cmd, err_str};
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use hyperclix_ipc::{
     AccountSummary, BleDeviceDto, DaemonClient, DeviceEndpointDto, InterfaceDto, SessionSummary,
 };
 use tauri::State;
 
-#[tauri::command]
-pub(crate) async fn list_accounts(
-    state: State<'_, UiState>,
-) -> Result<Vec<AccountSummary>, String> {
-    state
-        .require_daemon()
-        .await?
-        .list_accounts()
-        .await
-        .map_err(err_str)
-}
-
-#[tauri::command]
-pub(crate) async fn account_info(
-    state: State<'_, UiState>,
-) -> Result<Option<AccountSummary>, String> {
-    state
-        .require_daemon()
-        .await?
-        .account_info()
-        .await
-        .map_err(err_str)
-}
-
-#[tauri::command]
-pub(crate) async fn load_account(
-    state: State<'_, UiState>,
-    id: String,
-) -> Result<AccountSummary, String> {
-    state
-        .require_daemon()
-        .await?
-        .load_account(&id)
-        .await
-        .map_err(err_str)
-}
-
-#[tauri::command]
-pub(crate) async fn register_account(
-    state: State<'_, UiState>,
-    id: String,
-) -> Result<AccountSummary, String> {
-    state
-        .require_daemon()
-        .await?
-        .register_account(&id)
-        .await
-        .map_err(err_str)
-}
-
-#[tauri::command]
-pub(crate) async fn remove_account(state: State<'_, UiState>, id: String) -> Result<(), String> {
-    state
-        .require_daemon()
-        .await?
-        .remove_account(&id)
-        .await
-        .map_err(err_str)
+daemon_cmd! {
+    list_accounts() -> Vec<AccountSummary> => list_accounts();
+    account_info() -> Option<AccountSummary> => account_info();
+    load_account(id: String) -> AccountSummary => load_account(&id);
+    register_account(id: String) -> AccountSummary => register_account(&id);
+    remove_account(id: String) -> () => remove_account(&id);
+    cancel_qr_login() -> () => cancel_qr_login();
+    list_interfaces() -> Vec<InterfaceDto> => list_interfaces();
+    list_wifi_interfaces() -> Vec<String> => list_wifi_interfaces();
+    scan_ble(timeout_secs: u64) -> Vec<BleDeviceDto> => scan_ble(timeout_secs);
+    discover_lan(local_ip: String, timeout_secs: u64) -> Vec<DeviceEndpointDto> => discover_lan(&local_ip, timeout_secs);
+    session_info() -> SessionSummary => session_info();
+    cancel_connect() -> () => cancel_connect();
+    upgrade_to_p2p(wifi_iface: String) -> SessionSummary => upgrade_to_p2p(&wifi_iface);
 }
 
 #[tauri::command]
@@ -90,75 +46,6 @@ pub(crate) async fn begin_qr_login(
         image_data_url,
         expires_in_secs: info.expires_in_secs,
     })
-}
-
-#[tauri::command]
-pub(crate) async fn cancel_qr_login(state: State<'_, UiState>) -> Result<(), String> {
-    state
-        .require_daemon()
-        .await?
-        .cancel_qr_login()
-        .await
-        .map_err(err_str)
-}
-
-#[tauri::command]
-pub(crate) async fn list_interfaces(
-    state: State<'_, UiState>,
-) -> Result<Vec<InterfaceDto>, String> {
-    state
-        .require_daemon()
-        .await?
-        .list_interfaces()
-        .await
-        .map_err(err_str)
-}
-
-#[tauri::command]
-pub(crate) async fn list_wifi_interfaces(state: State<'_, UiState>) -> Result<Vec<String>, String> {
-    state
-        .require_daemon()
-        .await?
-        .list_wifi_interfaces()
-        .await
-        .map_err(err_str)
-}
-
-#[tauri::command]
-pub(crate) async fn scan_ble(
-    state: State<'_, UiState>,
-    timeout_secs: u64,
-) -> Result<Vec<BleDeviceDto>, String> {
-    state
-        .require_daemon()
-        .await?
-        .scan_ble(timeout_secs)
-        .await
-        .map_err(err_str)
-}
-
-#[tauri::command]
-pub(crate) async fn discover_lan(
-    state: State<'_, UiState>,
-    local_ip: String,
-    timeout_secs: u64,
-) -> Result<Vec<DeviceEndpointDto>, String> {
-    state
-        .require_daemon()
-        .await?
-        .discover_lan(&local_ip, timeout_secs)
-        .await
-        .map_err(err_str)
-}
-
-#[tauri::command]
-pub(crate) async fn session_info(state: State<'_, UiState>) -> Result<SessionSummary, String> {
-    state
-        .require_daemon()
-        .await?
-        .session_info()
-        .await
-        .map_err(err_str)
 }
 
 async fn apply_post_connect_defaults(state: &UiState, client: &DaemonClient) {
@@ -244,29 +131,6 @@ pub(crate) async fn connect_ble_smart(
             .await
     })
     .await
-}
-
-#[tauri::command]
-pub(crate) async fn cancel_connect(state: State<'_, UiState>) -> Result<(), String> {
-    state
-        .require_daemon()
-        .await?
-        .cancel_connect()
-        .await
-        .map_err(err_str)
-}
-
-#[tauri::command]
-pub(crate) async fn upgrade_to_p2p(
-    state: State<'_, UiState>,
-    wifi_iface: String,
-) -> Result<SessionSummary, String> {
-    state
-        .require_daemon()
-        .await?
-        .upgrade_to_p2p(&wifi_iface)
-        .await
-        .map_err(err_str)
 }
 
 #[tauri::command]

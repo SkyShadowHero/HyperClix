@@ -2,6 +2,7 @@ import {
   createContext,
   useCallback,
   useContext,
+  useMemo,
   useRef,
   useState,
   type Dispatch,
@@ -58,14 +59,8 @@ export interface AppContextValue extends ConnectionActions, AppActions {
   relayState: RelayStateDto;
   clipboardHistory: ClipboardHistoryEntry[];
   receivedDir: string;
-  activeTransferIds: string[];
-  transferState: TransferUiState | null;
   qrModalOpen: boolean;
   setQrModalOpen: Dispatch<SetStateAction<boolean>>;
-  logs: LogEntryDto[];
-  setLogs: Dispatch<SetStateAction<LogEntryDto[]>>;
-  logLevel: string;
-  toasts: ToastItem[];
   reconnectPrompt: string | null;
   setReconnectPrompt: Dispatch<SetStateAction<string | null>>;
   versionInfo: AppVersionInfo | null;
@@ -75,7 +70,21 @@ export interface AppContextValue extends ConnectionActions, AppActions {
   notify: (kind: 'info' | 'error', text: string) => void;
 }
 
+export interface TransferContextValue {
+  activeTransferIds: string[];
+  transferState: TransferUiState | null;
+}
+
+export interface LogsToastContextValue {
+  logs: LogEntryDto[];
+  setLogs: Dispatch<SetStateAction<LogEntryDto[]>>;
+  logLevel: string;
+  toasts: ToastItem[];
+}
+
 const AppContext = createContext<AppContextValue | null>(null);
+const TransferContext = createContext<TransferContextValue | null>(null);
+const LogsToastContext = createContext<LogsToastContextValue | null>(null);
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const { setLanguagePref } = useI18n();
@@ -112,6 +121,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const manualDisconnectRef = useRef(false);
   const configRef = useRef<AppConfig | null>(null);
   configRef.current = config;
+  const activeTransferIdsRef = useRef<string[]>([]);
+  activeTransferIdsRef.current = activeTransferIds;
 
   const pushLog = useCallback((level: 'info' | 'error', message: string) => {
     const entry: LogEntryDto = {
@@ -160,7 +171,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     configRef,
     sessionConnected: session.connected,
     receivedDir,
-    activeTransferIds,
+    activeTransferIdsRef,
     restartingDaemon,
     setConfig,
     setReceivedDir,
@@ -240,53 +251,109 @@ export function AppProvider({ children }: { children: ReactNode }) {
     handleOpenDesktop: appActions.handleOpenDesktop,
   });
 
-  const value: AppContextValue = {
-    config,
-    debugMode,
-    showWizard,
-    setShowWizard,
-    activeTab,
-    setActiveTab,
-    accounts,
-    activeAccount,
-    session,
-    interfaces,
-    wifiInterfaces,
-    selectedWifi,
-    setSelectedWifi,
-    selectedLanIp,
-    setSelectedLanIp,
-    apps,
-    appsLoading,
-    relayState,
-    clipboardHistory,
-    receivedDir,
-    activeTransferIds,
-    transferState,
-    qrModalOpen,
-    setQrModalOpen,
-    logs,
-    setLogs,
-    logLevel,
-    toasts,
-    reconnectPrompt,
-    setReconnectPrompt,
-    versionInfo,
-    mismatchDismissed,
-    setMismatchDismissed,
-    restartingDaemon,
-    notify,
-    ...connectionActions,
-    ...appActions,
-  };
+  const appValue = useMemo<AppContextValue>(
+    () => ({
+      config,
+      debugMode,
+      showWizard,
+      setShowWizard,
+      activeTab,
+      setActiveTab,
+      accounts,
+      activeAccount,
+      session,
+      interfaces,
+      wifiInterfaces,
+      selectedWifi,
+      setSelectedWifi,
+      selectedLanIp,
+      setSelectedLanIp,
+      apps,
+      appsLoading,
+      relayState,
+      clipboardHistory,
+      receivedDir,
+      qrModalOpen,
+      setQrModalOpen,
+      reconnectPrompt,
+      setReconnectPrompt,
+      versionInfo,
+      mismatchDismissed,
+      setMismatchDismissed,
+      restartingDaemon,
+      notify,
+      ...connectionActions,
+      ...appActions,
+    }),
+    [
+      config,
+      debugMode,
+      showWizard,
+      activeTab,
+      accounts,
+      activeAccount,
+      session,
+      interfaces,
+      wifiInterfaces,
+      selectedWifi,
+      selectedLanIp,
+      apps,
+      appsLoading,
+      relayState,
+      clipboardHistory,
+      receivedDir,
+      qrModalOpen,
+      reconnectPrompt,
+      versionInfo,
+      mismatchDismissed,
+      restartingDaemon,
+      notify,
+      connectionActions,
+      appActions,
+    ],
+  );
 
-  return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
+  const transferValue = useMemo<TransferContextValue>(
+    () => ({ activeTransferIds, transferState }),
+    [activeTransferIds, transferState],
+  );
+
+  const logsToastValue = useMemo<LogsToastContextValue>(
+    () => ({ logs, setLogs, logLevel, toasts }),
+    [logs, logLevel, toasts],
+  );
+
+  return (
+    <AppContext.Provider value={appValue}>
+      <TransferContext.Provider value={transferValue}>
+        <LogsToastContext.Provider value={logsToastValue}>
+          {children}
+        </LogsToastContext.Provider>
+      </TransferContext.Provider>
+    </AppContext.Provider>
+  );
 }
 
 export function useAppContext(): AppContextValue {
   const ctx = useContext(AppContext);
   if (!ctx) {
     throw new Error('useAppContext must be used within AppProvider');
+  }
+  return ctx;
+}
+
+export function useTransferContext(): TransferContextValue {
+  const ctx = useContext(TransferContext);
+  if (!ctx) {
+    throw new Error('useTransferContext must be used within AppProvider');
+  }
+  return ctx;
+}
+
+export function useLogsToastContext(): LogsToastContextValue {
+  const ctx = useContext(LogsToastContext);
+  if (!ctx) {
+    throw new Error('useLogsToastContext must be used within AppProvider');
   }
   return ctx;
 }

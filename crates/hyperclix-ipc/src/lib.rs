@@ -4,6 +4,7 @@ use std::net::Ipv4Addr;
 
 mod client;
 pub mod logging;
+pub mod mac;
 pub mod paths;
 pub mod process;
 pub use client::DaemonClient;

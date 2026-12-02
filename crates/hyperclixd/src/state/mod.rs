@@ -246,17 +246,6 @@ pub(crate) async fn wait_cancelled(cancelled: &mut watch::Receiver<bool>) {
     }
 }
 
-pub(crate) fn is_valid_mac_address(addr: &str) -> bool {
-    let mut parts = 0usize;
-    for octet in addr.split(':') {
-        if octet.len() != 2 || !octet.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return false;
-        }
-        parts += 1;
-    }
-    parts == 6
-}
-
 #[derive(Clone)]
 pub(crate) struct HyperClixDaemon {
     pub state: Arc<Mutex<DaemonState>>,

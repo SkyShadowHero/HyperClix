@@ -155,9 +155,6 @@ pub struct Clipboard {
     inner: Arc<ClipboardInner>,
 }
 impl Clipboard {
-    pub async fn open(session: &Session) -> Result<Self> {
-        Self::open_with_cache(session, std::env::temp_dir().join("hyperclix-clipboard")).await
-    }
     pub async fn open_with_cache(session: &Session, cache: impl AsRef<Path>) -> Result<Self> {
         let capability = session.peer_service_data(PHONE_SERVICE).context(
             "phone has not advertised the universalClipboard service; enable cross-device clipboard on the phone and reconnect",

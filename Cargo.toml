@@ -55,6 +55,8 @@ tokio-openssl = "0.6"
 dhcproto = "0.15"
 etherparse = "0.21"
 rtnetlink = "0.24"
+netlink-packet-core = "0.9"
+netlink-sys = "0.9"
 socket2 = { version = "0.6", features = ["all"] }
 ffmpeg-next = { version = "9", default-features = false, features = ["codec", "format", "device", "software-scaling", "software-resampling"] }
 alsa = "0.11"

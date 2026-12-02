@@ -257,9 +257,7 @@ impl VideoServer {
             }
         }
         active.player.stop();
-        if let Ok(player) = Arc::try_unwrap(active.player) {
-            let _ = player.close().await;
-        }
+        let _ = tokio::time::timeout(Duration::from_secs(3), active.player.close()).await;
     }
 
     pub(crate) async fn close_all(&self) {

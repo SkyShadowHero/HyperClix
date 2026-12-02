@@ -51,7 +51,7 @@ impl MediaPlayer {
         });
         Self {
             control,
-            decoder: Some(decoder),
+            decoder: std::sync::Mutex::new(Some(decoder)),
         }
     }
 
@@ -97,9 +97,10 @@ impl MediaPlayer {
         self.control.wake.notify_waiters();
     }
 
-    pub async fn close(mut self) -> Result<()> {
+    pub async fn close(&self) -> Result<()> {
         self.stop();
-        if let Some(task) = self.decoder.take() {
+        let task = self.decoder.lock().unwrap().take();
+        if let Some(task) = task {
             task.await?;
         }
         Ok(())
@@ -186,7 +187,7 @@ mod tests {
         }
         let player = MediaPlayer {
             control,
-            decoder: None,
+            decoder: std::sync::Mutex::new(None),
         };
         let frame = player
             .take_frame()

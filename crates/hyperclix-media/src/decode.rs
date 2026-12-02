@@ -437,7 +437,13 @@ struct VideoOutput {
     sink: Option<VirtualCamera>,
 }
 
-fn copy_plane(dst: &mut Vec<u8>, src: &[u8], stride: usize, row_bytes: usize, rows: usize) {
+pub(super) fn copy_plane(
+    dst: &mut Vec<u8>,
+    src: &[u8],
+    stride: usize,
+    row_bytes: usize,
+    rows: usize,
+) {
     if stride == row_bytes {
         let len = row_bytes.saturating_mul(rows);
         let available = len.min(src.len());
@@ -469,7 +475,7 @@ fn pack_nv12(frame: &av::frame::Video) -> Vec<u8> {
     out
 }
 
-fn pack_yuv420p(frame: &av::frame::Video) -> Vec<u8> {
+pub(super) fn pack_yuv420p(frame: &av::frame::Video) -> Vec<u8> {
     let w = frame.width() as usize;
     let h = frame.height() as usize;
     let cw = w.div_ceil(2);
@@ -578,6 +584,21 @@ mod tests {
         let mut dst = Vec::new();
         copy_plane(&mut dst, &src, 6, 4, 2);
         assert_eq!(dst, vec![1, 2, 3, 4, 5, 6, 7, 8]);
+    }
+
+    #[test]
+    fn copy_plane_handles_odd_dimensions_and_short_buffers_without_panicking() {
+        let short_plane = vec![
+            10, 11, 12, 99, // row 0 (stride 4, width 3)
+            20, // truncated row 1, missing row 2
+        ];
+        let mut dst = Vec::new();
+        copy_plane(&mut dst, &short_plane, 4, 3, 3);
+        assert_eq!(dst, vec![10, 11, 12, 20, 0, 0, 0, 0, 0]);
+
+        let mut empty_dst = Vec::new();
+        copy_plane(&mut empty_dst, &[], 8, 5, 3);
+        assert_eq!(empty_dst, vec![0; 15]);
     }
 
     #[test]

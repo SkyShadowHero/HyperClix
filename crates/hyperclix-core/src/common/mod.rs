@@ -1,6 +1,6 @@
 //! Infrastructure shared by every layer: errors, time, storage and crypto.
 pub mod logging;
-pub mod paths;
+pub use hyperclix_ipc::paths;
 
 pub use anyhow::{Error, Result};
 

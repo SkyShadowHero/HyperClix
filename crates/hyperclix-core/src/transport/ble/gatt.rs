@@ -139,14 +139,14 @@ struct AttSocket {
 
 impl AttSocket {
     async fn connect(device: &BleDevice, deadline: tokio::time::Instant) -> Result<Self> {
-        let peer_bdaddr = parse_bdaddr(&device.address)
+        let peer_bdaddr = hyperclix_ipc::mac::parse_le(&device.address)
             .with_context(|| format!("invalid phone Bluetooth address {:?}", device.address))?;
         let peer_type = bdaddr_type(&device.address_type);
         let (local_bdaddr, local_type) = if device.adapter_address.is_empty() {
             ([0u8; 6], BDADDR_LE_PUBLIC)
         } else {
             (
-                parse_bdaddr(&device.adapter_address).unwrap_or([0u8; 6]),
+                hyperclix_ipc::mac::parse_le(&device.adapter_address).unwrap_or([0u8; 6]),
                 bdaddr_type_adapter(&device.adapter_address_type),
             )
         };
@@ -561,18 +561,6 @@ async fn connect_once(
     .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "L2CAP ATT connect timed out"))??;
 
     Ok(async_fd)
-}
-
-fn parse_bdaddr(address: &str) -> Result<[u8; 6]> {
-    let parts: Vec<&str> = address.split(':').collect();
-    ensure!(parts.len() == 6, "invalid Bluetooth address format: {address:?}");
-    let mut out = [0u8; 6];
-    for (idx, part) in parts.iter().enumerate() {
-        // Linux kernel bdaddr_t is little-endian (reversed octet order).
-        out[5 - idx] =
-            u8::from_str_radix(part, 16).with_context(|| format!("invalid Bluetooth address octet: {part:?}"))?;
-    }
-    Ok(out)
 }
 
 fn bdaddr_type(address_type: &str) -> u8 {

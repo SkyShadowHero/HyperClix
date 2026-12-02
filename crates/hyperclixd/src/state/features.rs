@@ -1,6 +1,6 @@
 //! BLE resolution, clipboard sync, and app relay state transitions.
 
-use super::{HyperClixDaemon, is_valid_mac_address, wait_cancelled};
+use super::{HyperClixDaemon, wait_cancelled};
 use crate::clipboard_bridge::ClipboardBridge;
 use hyperclix_core::{
     Account,
@@ -28,7 +28,7 @@ impl HyperClixDaemon {
         cancelled: &mut watch::Receiver<bool>,
     ) -> zbus::fdo::Result<BleDevice> {
         let target = ble_address.trim();
-        if !is_valid_mac_address(target) {
+        if !hyperclix_ipc::mac::is_valid(target) {
             return Err(zbus::fdo::Error::InvalidArgs(format!(
                 "invalid Bluetooth MAC address: {ble_address}"
             )));

@@ -36,10 +36,6 @@ pub struct QrLogin {
     deadline: tokio::time::Instant,
 }
 impl QrLogin {
-    pub async fn begin(directory: impl AsRef<Path>, sid: &str) -> Result<Self> {
-        Self::begin_with_options(directory, sid, ServiceRegion::Cn, "en_US").await
-    }
-
     pub async fn begin_with_options(
         directory: impl AsRef<Path>,
         sid: &str,

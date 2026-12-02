@@ -170,20 +170,16 @@ impl ResourceServer {
         resource_list(&entries)
     }
 
-    pub(super) fn counts(&self) -> (usize, usize, u64) {
-        (
-            self.shared.files.len(),
-            self.shared.completed.load(Ordering::Relaxed),
-            self.shared.bytes.load(Ordering::Relaxed),
-        )
-    }
-
     pub(crate) async fn close(mut self) -> Result<(usize, usize, u64)> {
         self.stop.send_replace(true);
         if let Some(task) = self.task.take() {
             task.await??;
         }
-        Ok(self.counts())
+        Ok((
+            self.shared.files.len(),
+            self.shared.completed.load(Ordering::Relaxed),
+            self.shared.bytes.load(Ordering::Relaxed),
+        ))
     }
 }
 

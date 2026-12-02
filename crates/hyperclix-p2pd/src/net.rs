@@ -1,28 +1,39 @@
 //! Linux network capability validation, `rtnetlink` link/address operations, and MAC/VIF selection.
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::TryStreamExt;
+use hyperclix_ipc::mac;
 use rtnetlink::LinkUnspec;
 use std::{
     collections::HashSet,
-    fs,
+    fs::{self, DirBuilder},
     net::{IpAddr, Ipv4Addr},
+    os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 
 const CAP_NET_ADMIN_BIT: u32 = 12;
 const CAP_NET_RAW_BIT: u32 = 13;
 
-pub(crate) fn runtime_base_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("RUNTIME_DIRECTORY")
-        && !dir.trim().is_empty()
-    {
-        return PathBuf::from(dir);
-    }
-    let preferred = PathBuf::from("/run/hyperclix-p2p");
-    if fs::create_dir_all(&preferred).is_ok() {
-        return preferred;
-    }
-    std::env::temp_dir().join(format!("hyperclix-p2p-{}", std::process::id()))
+pub(crate) fn runtime_base_dir() -> Result<PathBuf> {
+    let dir = match std::env::var("RUNTIME_DIRECTORY") {
+        Ok(dir) if !dir.trim().is_empty() => PathBuf::from(dir),
+        _ => PathBuf::from("/run/hyperclix-p2p"),
+    };
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)
+        .with_context(|| format!("failed to create privileged runtime directory {}", dir.display()))?;
+    let meta = fs::symlink_metadata(&dir)
+        .with_context(|| format!("failed to inspect runtime directory {}", dir.display()))?;
+    ensure!(
+        !meta.file_type().is_symlink() && meta.is_dir(),
+        "privileged runtime path {} must be a real directory",
+        dir.display()
+    );
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))
+        .with_context(|| format!("failed to enforce 0o700 on {}", dir.display()))?;
+    Ok(dir)
 }
 
 pub(crate) fn find_tool(name: &str) -> Result<PathBuf> {
@@ -139,9 +150,9 @@ pub(crate) fn pick_vif_mac(station: &str) -> Result<[u8; 6]> {
     if let Ok(entries) = fs::read_dir("/sys/class/net") {
         for entry in entries.flatten() {
             if let Ok(text) = fs::read_to_string(entry.path().join("address"))
-                && let Some(mac) = parse_mac(text.trim())
+                && let Some(mac_addr) = mac::parse(text.trim())
             {
-                used.insert(mac);
+                used.insert(mac_addr);
             }
         }
     }
@@ -149,48 +160,29 @@ pub(crate) fn pick_vif_mac(station: &str) -> Result<[u8; 6]> {
     // while NetworkManager temporarily randomizes station MAC during scanning).
     let phy_perm = format!("/sys/class/net/{station}/phy80211/macaddress");
     if let Ok(text) = fs::read_to_string(&phy_perm)
-        && let Some(mac) = parse_mac(text.trim())
+        && let Some(mac_addr) = mac::parse(text.trim())
     {
-        used.insert(mac);
+        used.insert(mac_addr);
     }
     let phy_addresses = format!("/sys/class/net/{station}/phy80211/addresses");
     if let Ok(text) = fs::read_to_string(&phy_addresses) {
         for line in text.lines() {
-            if let Some(mac) = parse_mac(line.trim())
-                && !used.contains(&mac)
+            if let Some(mac_addr) = mac::parse(line.trim())
+                && !used.contains(&mac_addr)
             {
-                return Ok(mac);
+                return Ok(mac_addr);
             }
         }
     }
     let station_text = fs::read_to_string(format!("/sys/class/net/{station}/address"))
         .with_context(|| format!("failed to read MAC address for {station}"))?;
-    let mut mac = parse_mac(station_text.trim()).context("failed to parse station MAC address")?;
-    let orig = mac;
-    mac[0] = (mac[0] | 0x02) & !0x01;
-    if mac == orig || used.contains(&mac) {
-        mac[0] ^= 0x04;
+    let mut mac_addr = mac::parse(station_text.trim()).context("failed to parse station MAC address")?;
+    let orig = mac_addr;
+    mac_addr[0] = (mac_addr[0] | 0x02) & !0x01;
+    if mac_addr == orig || used.contains(&mac_addr) {
+        mac_addr[0] ^= 0x04;
     }
-    Ok(mac)
-}
-
-fn parse_mac(text: &str) -> Option<[u8; 6]> {
-    let parts: Vec<_> = text.split(':').collect();
-    if parts.len() != 6 {
-        return None;
-    }
-    let mut out = [0u8; 6];
-    for (slot, part) in out.iter_mut().zip(parts) {
-        *slot = u8::from_str_radix(part, 16).ok()?;
-    }
-    Some(out)
-}
-
-pub(crate) fn format_mac(mac: [u8; 6]) -> String {
-    format!(
-        "{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
-        mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]
-    )
+    Ok(mac_addr)
 }
 
 pub(crate) async fn run_cmd(program: &Path, args: &[&str]) -> Result<()> {

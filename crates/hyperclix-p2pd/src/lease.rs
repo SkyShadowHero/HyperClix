@@ -2,7 +2,7 @@
 use crate::{
     dhcp::dhcpv4_acquire,
     net::{
-        find_tool, format_mac, netlink_addr_replace, netlink_flush_addrs, netlink_set_link_state,
+        find_tool, netlink_addr_replace, netlink_flush_addrs, netlink_set_link_state,
         pick_vif_mac, pick_vif_name, read_ifindex, run_cmd, runtime_base_dir,
     },
     wpa::{unmanage_in_network_manager, wait_wpa_completed, wpa_ctrl_command, write_wpa_conf},
@@ -198,7 +198,7 @@ async fn establish_lease_inner(
             "type",
             "managed",
             "addr",
-            &format_mac(vif_mac),
+            &hyperclix_ipc::mac::format(vif_mac),
         ],
     )
     .await
@@ -214,7 +214,7 @@ async fn establish_lease_inner(
         .await
         .with_context(|| format!("failed to bring up virtual interface {vif} via rtnetlink"))?;
 
-    let base_dir = runtime_base_dir();
+    let base_dir = runtime_base_dir()?;
     let run_dir = base_dir.join(format!("lease-{}", req.lease_id));
     let _ = fs::remove_dir_all(&run_dir);
     fs::create_dir_all(&run_dir).context("failed to create private wpa_supplicant runtime directory")?;

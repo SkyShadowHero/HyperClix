@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{
     Result,
-    protocol::messages::mirror::{AudioFocusMsg, TYPE_AUDIO_FOCUS, audio_focus_sync, volume_set},
+    protocol::messages::mirror::{AudioFocusMsg, TYPE_AUDIO_FOCUS, audio_focus_sync},
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -129,17 +129,6 @@ impl Screen {
         tracing::info!("[screen={id}] audio window active={active}");
         if active {
             self.sync_audio_focus().await?;
-        }
-        Ok(())
-    }
-
-    /// Set phone media volume (`0..=100%`) over CAST `CtrlMessage(53)`.
-    /// Decoupled from local viewer playback gain; reserved for future remote phone control / skills.
-    pub async fn set_phone_volume(&self, percent: u8) -> Result<()> {
-        let basis_points = u32::from(percent.min(100)) * 100;
-        let cfg = self.configuration();
-        if cfg.supports_volume {
-            self.inner.channel.send(&volume_set(basis_points)).await?;
         }
         Ok(())
     }

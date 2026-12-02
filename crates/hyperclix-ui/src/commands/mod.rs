@@ -59,6 +59,28 @@ fn err_str(err: impl std::fmt::Display) -> String {
     format!("{err:#}")
 }
 
+macro_rules! daemon_cmd {
+    (
+        $($fn_name:ident ( $($arg:ident : $ty:ty),* $(,)? ) -> $ret:ty => $method:ident ( $($call_arg:expr),* $(,)? ) ;)*
+    ) => {
+        $(
+            #[tauri::command]
+            pub(crate) async fn $fn_name(
+                state: tauri::State<'_, super::UiState>,
+                $($arg: $ty),*
+            ) -> Result<$ret, String> {
+                state
+                    .require_daemon()
+                    .await?
+                    .$method($($call_arg),*)
+                    .await
+                    .map_err(super::err_str)
+            }
+        )*
+    };
+}
+use daemon_cmd;
+
 const MIN_APP_SIDE: u32 = 320;
 const MAX_APP_SIDE: u32 = 4096;
 

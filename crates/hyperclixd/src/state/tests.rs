@@ -3,12 +3,12 @@ use std::time::Duration;
 
 #[test]
 fn mac_address_validation_accepts_hex_and_rejects_invalid() {
-    assert!(is_valid_mac_address("AA:BB:CC:DD:EE:FF"));
-    assert!(is_valid_mac_address("01:23:45:67:89:ab"));
-    assert!(!is_valid_mac_address("AA:BB:CC:DD:EE"));
-    assert!(!is_valid_mac_address("AA:BB:CC:DD:EE:GG"));
-    assert!(!is_valid_mac_address("AABBCCDDEEFF"));
-    assert!(!is_valid_mac_address(""));
+    assert!(hyperclix_ipc::mac::is_valid("AA:BB:CC:DD:EE:FF"));
+    assert!(hyperclix_ipc::mac::is_valid("01:23:45:67:89:ab"));
+    assert!(!hyperclix_ipc::mac::is_valid("AA:BB:CC:DD:EE"));
+    assert!(!hyperclix_ipc::mac::is_valid("AA:BB:CC:DD:EE:GG"));
+    assert!(!hyperclix_ipc::mac::is_valid("AABBCCDDEEFF"));
+    assert!(!hyperclix_ipc::mac::is_valid(""));
 }
 
 #[tokio::test]

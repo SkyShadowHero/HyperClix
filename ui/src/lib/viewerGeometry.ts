@@ -8,7 +8,7 @@ export interface Point {
   y: number;
 }
 
-export type ResizeAnchor = 'width' | 'height' | 'contain' | 'orientation';
+type ResizeAnchor = 'width' | 'height' | 'contain' | 'orientation';
 
 export type ResizeDir =
   | 'East'
@@ -143,7 +143,7 @@ export function computeAppResizeDims(
 export function detectResizeAnchor(
   prevViewport: Dimensions,
   curViewport: Dimensions,
-): 'width' | 'height' | 'contain' {
+): Exclude<ResizeAnchor, 'orientation'> {
   const dw = Math.abs(curViewport.width - prevViewport.width);
   const dh = Math.abs(curViewport.height - prevViewport.height);
   if (dw > dh + 4) return 'width';

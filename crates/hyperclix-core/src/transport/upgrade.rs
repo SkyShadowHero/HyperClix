@@ -537,7 +537,7 @@ async fn p2p_device_address(station: &str) -> Result<String> {
     ] {
         if let Ok(raw) = tokio::fs::read_to_string(&path).await {
             let mac = raw.trim().to_ascii_lowercase();
-            if valid_mac(&mac) {
+            if hyperclix_ipc::mac::is_valid(&mac) {
                 return Ok(mac);
             }
         }
@@ -559,17 +559,9 @@ fn is_valid_iface_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
 }
 
-fn valid_mac(value: &str) -> bool {
-    value.len() == 17
-        && value.split(':').count() == 6
-        && value
-            .split(':')
-            .all(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_hexdigit()))
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{is_valid_iface_name, valid_mac};
+    use super::is_valid_iface_name;
 
     #[test]
     fn validates_linux_interface_names_strictly() {
@@ -591,18 +583,5 @@ mod tests {
         assert!(!is_valid_iface_name(".wlan0"));
         assert!(!is_valid_iface_name("wlan 0"));
         assert!(!is_valid_iface_name("wlan0\n"));
-    }
-
-    #[test]
-    fn validates_colon_separated_six_octet_mac_addresses() {
-        assert!(valid_mac("aa:bb:cc:dd:ee:ff"));
-        assert!(valid_mac("01:23:45:67:89:AB"));
-
-        assert!(!valid_mac(":::::aaaaaaaaaaaa"));
-        assert!(!valid_mac("a:bb:cc:dd:ee:fff"));
-        assert!(!valid_mac("aa:bb:cc:dd:ee:fg"));
-        assert!(!valid_mac("aa:bb:cc:dd:ee"));
-        assert!(!valid_mac("aa-bb-cc-dd-ee-ff"));
-        assert!(!valid_mac("aa:bb:cc:dd:ee:ff:00"));
     }
 }

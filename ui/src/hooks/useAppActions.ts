@@ -1,4 +1,10 @@
-import { useCallback, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
+import {
+  useCallback,
+  useMemo,
+  type Dispatch,
+  type MutableRefObject,
+  type SetStateAction,
+} from 'react';
 import {
   api,
   type AppConfig,
@@ -11,7 +17,7 @@ interface UseAppActionsParams {
   configRef: MutableRefObject<AppConfig | null>;
   sessionConnected: boolean;
   receivedDir: string;
-  activeTransferIds: string[];
+  activeTransferIdsRef: MutableRefObject<string[]>;
   restartingDaemon: boolean;
   setConfig: Dispatch<SetStateAction<AppConfig | null>>;
   setReceivedDir: Dispatch<SetStateAction<string>>;
@@ -33,7 +39,7 @@ export function useAppActions({
   configRef,
   sessionConnected,
   receivedDir,
-  activeTransferIds,
+  activeTransferIdsRef,
   restartingDaemon,
   setConfig,
   setReceivedDir,
@@ -156,10 +162,10 @@ export function useAppActions({
   );
 
   const handleCancelTransfers = useCallback(() => {
-    for (const tid of activeTransferIds) {
+    for (const tid of activeTransferIdsRef.current) {
       void api.cancelTransfer(tid);
     }
-  }, [activeTransferIds]);
+  }, [activeTransferIdsRef]);
 
   const handleOpenReceivedDir = useCallback(() => {
     if (receivedDir) void api.openDir(receivedDir);
@@ -287,27 +293,52 @@ export function useAppActions({
     [notify, setLogLevel],
   );
 
-  return {
-    handleSaveConfig,
-    handleSelectWifi,
-    handleSelectLanIp,
-    handleForgetLastDevice,
-    handleOpenDesktop,
-    handleOpenApp,
-    handleRefreshApps,
-    handleOpenRelay,
-    handleSendFiles,
-    handleCancelTransfers,
-    handleOpenReceivedDir,
-    handleToggleClipboard,
-    handleSendClipboardText,
-    handleOpenCamera,
-    handleSetAppWindowSize,
-    handleResetAppWindowSizes,
-    handleRestartDaemon,
-    handleSwitchAccount,
-    handleRefreshCert,
-    handleRemoveAccount,
-    handleChangeLogLevel,
-  };
+  return useMemo(
+    () => ({
+      handleSaveConfig,
+      handleSelectWifi,
+      handleSelectLanIp,
+      handleForgetLastDevice,
+      handleOpenDesktop,
+      handleOpenApp,
+      handleRefreshApps,
+      handleOpenRelay,
+      handleSendFiles,
+      handleCancelTransfers,
+      handleOpenReceivedDir,
+      handleToggleClipboard,
+      handleSendClipboardText,
+      handleOpenCamera,
+      handleSetAppWindowSize,
+      handleResetAppWindowSizes,
+      handleRestartDaemon,
+      handleSwitchAccount,
+      handleRefreshCert,
+      handleRemoveAccount,
+      handleChangeLogLevel,
+    }),
+    [
+      handleSaveConfig,
+      handleSelectWifi,
+      handleSelectLanIp,
+      handleForgetLastDevice,
+      handleOpenDesktop,
+      handleOpenApp,
+      handleRefreshApps,
+      handleOpenRelay,
+      handleSendFiles,
+      handleCancelTransfers,
+      handleOpenReceivedDir,
+      handleToggleClipboard,
+      handleSendClipboardText,
+      handleOpenCamera,
+      handleSetAppWindowSize,
+      handleResetAppWindowSizes,
+      handleRestartDaemon,
+      handleSwitchAccount,
+      handleRefreshCert,
+      handleRemoveAccount,
+      handleChangeLogLevel,
+    ],
+  );
 }

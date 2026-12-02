@@ -1,5 +1,10 @@
 import { useI18n } from './lib/i18n';
-import { AppProvider, useAppContext } from './context/AppContext';
+import {
+  AppProvider,
+  useAppContext,
+  useLogsToastContext,
+  useTransferContext,
+} from './context/AppContext';
 import { Sidebar } from './components/Sidebar';
 import { EulaGate } from './components/EulaGate';
 import { QrLoginModal } from './components/QrLoginModal';
@@ -29,6 +34,145 @@ export function App() {
   );
 }
 
+function FilesTab() {
+  const {
+    config,
+    session,
+    receivedDir,
+    handleSaveConfig,
+    handleSendFiles,
+    handleCancelTransfers,
+    handleOpenReceivedDir,
+  } = useAppContext();
+  const { activeTransferIds, transferState } = useTransferContext();
+
+  if (!config) return null;
+
+  return (
+    <FilesView
+      session={session}
+      receivedDir={receivedDir}
+      activeTransferIds={activeTransferIds}
+      transferState={transferState}
+      onSendFiles={(paths) => void handleSendFiles(paths)}
+      onCancelTransfers={handleCancelTransfers}
+      onOpenReceivedDir={handleOpenReceivedDir}
+      onChangeReceivedDir={(path) => {
+        void handleSaveConfig({ ...config, received_dir: path });
+      }}
+    />
+  );
+}
+
+function LogsTab() {
+  const { handleChangeLogLevel } = useAppContext();
+  const { logs, setLogs, logLevel } = useLogsToastContext();
+
+  return (
+    <LogsView
+      logs={logs}
+      logLevel={logLevel}
+      onChangeLogLevel={handleChangeLogLevel}
+      onClear={() => setLogs([])}
+    />
+  );
+}
+
+function ToastStack() {
+  const { t } = useI18n();
+  const {
+    session,
+    connecting,
+    reconnectPrompt,
+    setReconnectPrompt,
+    versionInfo,
+    mismatchDismissed,
+    setMismatchDismissed,
+    restartingDaemon,
+    handleReconnectLast,
+    handleRestartDaemon,
+  } = useAppContext();
+  const { toasts } = useLogsToastContext();
+
+  const showMismatch = Boolean(versionInfo?.version_mismatch && !mismatchDismissed);
+  const showReconnect = Boolean(reconnectPrompt && !session.connected && !connecting);
+
+  if (toasts.length === 0 && !showMismatch && !showReconnect) {
+    return null;
+  }
+
+  return (
+    <div className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm">
+      {showMismatch && versionInfo && (
+        <div className="ln-popover px-3 py-2 text-xs flex items-center justify-between gap-2.5">
+          <span style={{ color: 'var(--hc-warning)' }}>
+            {t('app.versionMismatchBanner', {
+              ui: versionInfo.ui_version,
+              daemon: versionInfo.daemon_version
+                ? `v${versionInfo.daemon_version}`
+                : t('settings.daemonUnknown'),
+            })}
+          </span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              disabled={restartingDaemon}
+              onClick={() => void handleRestartDaemon()}
+              className="ln-btn-primary px-2.5 py-1 text-[11px]"
+            >
+              {restartingDaemon ? t('app.restartingDaemon') : t('app.restartDaemon')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setMismatchDismissed(true)}
+              className="ln-btn-sec px-2 py-1 text-[11px]"
+            >
+              {t('common.ignore')}
+            </button>
+          </div>
+        </div>
+      )}
+      {showReconnect && reconnectPrompt && (
+        <div className="ln-popover px-3 py-2 text-xs flex items-center justify-between gap-2.5">
+          <span className="truncate" style={{ color: 'var(--hc-text)' }}>
+            {t('app.disconnectedPrompt', { name: reconnectPrompt })}
+          </span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setReconnectPrompt(null);
+                void handleReconnectLast();
+              }}
+              className="ln-btn-primary px-2.5 py-1 text-[11px]"
+            >
+              {t('common.reconnect')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setReconnectPrompt(null)}
+              className="ln-btn-sec px-2 py-1 text-[11px]"
+            >
+              {t('common.ignore')}
+            </button>
+          </div>
+        </div>
+      )}
+      {toasts.map((tItem) => (
+        <div
+          key={tItem.id}
+          className="ln-popover px-3 py-2 text-xs"
+          style={{
+            color: tItem.kind === 'error' ? 'var(--hc-danger)' : 'var(--hc-text)',
+          }}
+        >
+          {tItem.text}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function MainApp() {
   const { t } = useI18n();
   const {
@@ -44,45 +188,25 @@ function MainApp() {
     wifiInterfaces,
     setSelectedWifi,
     setSelectedLanIp,
-    connecting,
     apps,
     appsLoading,
     relayState,
     clipboardHistory,
-    receivedDir,
-    activeTransferIds,
-    transferState,
     qrModalOpen,
     setQrModalOpen,
-    logs,
-    setLogs,
-    logLevel,
-    toasts,
-    reconnectPrompt,
-    setReconnectPrompt,
-    versionInfo,
-    mismatchDismissed,
-    setMismatchDismissed,
-    restartingDaemon,
     notify,
     handleSaveConfig,
     handleScan,
-    handleReconnectLast,
     handleOpenDesktop,
     handleOpenApp,
     handleRefreshApps,
     handleOpenRelay,
-    handleSendFiles,
-    handleCancelTransfers,
-    handleOpenReceivedDir,
     handleToggleClipboard,
     handleSendClipboardText,
     handleOpenCamera,
-    handleRestartDaemon,
     handleSwitchAccount,
     handleRefreshCert,
     handleRemoveAccount,
-    handleChangeLogLevel,
   } = useAppContext();
 
   if (!config) {
@@ -161,20 +285,7 @@ function MainApp() {
         />
       )}
 
-      {activeTab === 'files' && (
-        <FilesView
-          session={session}
-          receivedDir={receivedDir}
-          activeTransferIds={activeTransferIds}
-          transferState={transferState}
-          onSendFiles={(paths) => void handleSendFiles(paths)}
-          onCancelTransfers={handleCancelTransfers}
-          onOpenReceivedDir={handleOpenReceivedDir}
-          onChangeReceivedDir={(path) => {
-            void handleSaveConfig({ ...config, received_dir: path });
-          }}
-        />
-      )}
+      {activeTab === 'files' && <FilesTab />}
 
       {activeTab === 'clipboard' && (
         <ClipboardView
@@ -196,14 +307,7 @@ function MainApp() {
 
       {activeTab === 'settings' && <SettingsView />}
 
-      {activeTab === 'logs' && (
-        <LogsView
-          logs={logs}
-          logLevel={logLevel}
-          onChangeLogLevel={handleChangeLogLevel}
-          onClear={() => setLogs([])}
-        />
-      )}
+      {activeTab === 'logs' && <LogsTab />}
 
       <QrLoginModal
         open={qrModalOpen}
@@ -211,79 +315,7 @@ function MainApp() {
         onError={(m) => notify('error', m)}
       />
 
-      {/* Minimal Linear Toast, Version Mismatch & Reconnect Prompt Stack */}
-      {(toasts.length > 0 ||
-        (versionInfo?.version_mismatch && !mismatchDismissed) ||
-        (reconnectPrompt && !session.connected && !connecting)) && (
-        <div className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm">
-          {versionInfo?.version_mismatch && !mismatchDismissed && (
-            <div className="ln-popover px-3 py-2 text-xs flex items-center justify-between gap-2.5">
-              <span style={{ color: 'var(--hc-warning)' }}>
-                {t('app.versionMismatchBanner', {
-                  ui: versionInfo.ui_version,
-                  daemon: versionInfo.daemon_version
-                    ? `v${versionInfo.daemon_version}`
-                    : t('settings.daemonUnknown'),
-                })}
-              </span>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  disabled={restartingDaemon}
-                  onClick={() => void handleRestartDaemon()}
-                  className="ln-btn-primary px-2.5 py-1 text-[11px]"
-                >
-                  {restartingDaemon ? t('app.restartingDaemon') : t('app.restartDaemon')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setMismatchDismissed(true)}
-                  className="ln-btn-sec px-2 py-1 text-[11px]"
-                >
-                  {t('common.ignore')}
-                </button>
-              </div>
-            </div>
-          )}
-          {reconnectPrompt && !session.connected && !connecting && (
-            <div className="ln-popover px-3 py-2 text-xs flex items-center justify-between gap-2.5">
-              <span className="truncate" style={{ color: 'var(--hc-text)' }}>
-                {t('app.disconnectedPrompt', { name: reconnectPrompt })}
-              </span>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setReconnectPrompt(null);
-                    void handleReconnectLast();
-                  }}
-                  className="ln-btn-primary px-2.5 py-1 text-[11px]"
-                >
-                  {t('common.reconnect')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setReconnectPrompt(null)}
-                  className="ln-btn-sec px-2 py-1 text-[11px]"
-                >
-                  {t('common.ignore')}
-                </button>
-              </div>
-            </div>
-          )}
-          {toasts.map((tItem) => (
-            <div
-              key={tItem.id}
-              className="ln-popover px-3 py-2 text-xs"
-              style={{
-                color: tItem.kind === 'error' ? 'var(--hc-danger)' : 'var(--hc-text)',
-              }}
-            >
-              {tItem.text}
-            </div>
-          ))}
-        </div>
-      )}
+      <ToastStack />
     </div>
   );
 }

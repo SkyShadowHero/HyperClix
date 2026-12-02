@@ -6,7 +6,6 @@ import {
   type AppConfig,
   type FullEnvCheck,
   type InterfaceDto,
-  type ServiceRegion,
 } from '../lib/api';
 import { WindowControls } from '../components/WindowControls';
 import { useI18n } from '../lib/i18n';
@@ -15,7 +14,6 @@ import { PreferencesStep } from './onboarding/PreferencesStep';
 import { AccountStep } from './onboarding/AccountStep';
 import { EnvCheckStep } from './onboarding/EnvCheckStep';
 import { AutomationStep } from './onboarding/AutomationStep';
-import { useOnboardingQr } from './onboarding/useOnboardingQr';
 
 interface OnboardingWizardProps {
   config: AppConfig;
@@ -38,7 +36,7 @@ export function OnboardingWizard({
   onComplete,
   onError,
 }: OnboardingWizardProps) {
-  const { t, locale } = useI18n();
+  const { t } = useI18n();
   const [step, setStep] = useState(1);
   const [deviceName, setDeviceName] = useState(config.device_name);
   const [receivedDir, setReceivedDir] = useState(config.received_dir);
@@ -53,8 +51,6 @@ export function OnboardingWizard({
       ? config.preferred_wifi_iface
       : wifiInterfaces[0] ?? '',
   );
-  const [profile, setProfile] = useState<'pc' | 'other-pc'>('pc');
-  const [region, setRegion] = useState<ServiceRegion>('cn');
   const [envCheck, setEnvCheck] = useState<FullEnvCheck | null>(null);
   const [envSettled, setEnvSettled] = useState(false);
   const [envLoading, setEnvLoading] = useState(false);
@@ -64,9 +60,6 @@ export function OnboardingWizard({
     try {
       const res = await api.checkEnvironment();
       setEnvCheck(res);
-      if (!res.daemon.wifi_concurrent_p2p_ok) {
-        setProfile('other-pc');
-      }
     } catch (err) {
       onError(String(err));
     } finally {
@@ -84,23 +77,7 @@ export function OnboardingWizard({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const canUsePcProfile = envCheck ? envCheck.daemon.wifi_concurrent_p2p_ok : true;
   const advanceToEnvCheck = useCallback(() => setStep(3), []);
-
-  const { qr, qrRemaining, qrLoading, refreshQr } = useOnboardingQr({
-    step,
-    activeAccount,
-    envCheck,
-    envSettled,
-    envLoading,
-    profile,
-    setProfile,
-    region,
-    locale,
-    onRunEnvCheck: runEnvCheck,
-    onError,
-    onAutoAdvance: advanceToEnvCheck,
-  });
 
   useEffect(() => {
     if (step === 3 && !envCheck && !envLoading) {
@@ -192,16 +169,12 @@ export function OnboardingWizard({
             <AccountStep
               accounts={accounts}
               activeAccount={activeAccount}
-              profile={profile}
-              onProfileChange={setProfile}
-              canUsePcProfile={canUsePcProfile}
-              region={region}
-              onRegionChange={setRegion}
               envCheck={envCheck}
-              qr={qr}
-              qrLoading={qrLoading}
-              qrRemaining={qrRemaining}
-              onRefreshQr={refreshQr}
+              envSettled={envSettled}
+              envLoading={envLoading}
+              onRunEnvCheck={runEnvCheck}
+              onError={onError}
+              onAutoAdvance={advanceToEnvCheck}
             />
           )}
 

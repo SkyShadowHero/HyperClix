@@ -1,4 +1,12 @@
-import { useCallback, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
+import {
+  useCallback,
+  useMemo,
+  useRef,
+  useState,
+  type Dispatch,
+  type MutableRefObject,
+  type SetStateAction,
+} from 'react';
 import {
   api,
   type AccountSummary,
@@ -306,9 +314,36 @@ export function useConnectionActions({
     });
   }, [manualDisconnectRef, notify, setReconnectPrompt]);
 
-  return {
-    bleDevices, lanDevices, scanning, connecting,
-    handleScan, handleConnectDevice, handleConnectBleP2p, handleConnectBleLan,
-    handleConnectLan, handleCancelConnect, handleReconnectLast, handleUpgradeP2p, handleDisconnect,
-  };
+  return useMemo(
+    () => ({
+      bleDevices,
+      lanDevices,
+      scanning,
+      connecting,
+      handleScan,
+      handleConnectDevice,
+      handleConnectBleP2p,
+      handleConnectBleLan,
+      handleConnectLan,
+      handleCancelConnect,
+      handleReconnectLast,
+      handleUpgradeP2p,
+      handleDisconnect,
+    }),
+    [
+      bleDevices,
+      lanDevices,
+      scanning,
+      connecting,
+      handleScan,
+      handleConnectDevice,
+      handleConnectBleP2p,
+      handleConnectBleLan,
+      handleConnectLan,
+      handleCancelConnect,
+      handleReconnectLast,
+      handleUpgradeP2p,
+      handleDisconnect,
+    ],
+  );
 }
