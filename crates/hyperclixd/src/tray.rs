@@ -6,6 +6,7 @@ use ksni::{
     Category, Icon, MenuItem, Status, ToolTip, Tray, TrayMethods,
     menu::{CheckmarkItem, StandardItem},
 };
+use std::sync::OnceLock;
 
 pub(crate) struct HyperClixTray {
     daemon: HyperClixDaemon,
@@ -74,7 +75,7 @@ impl Tray for HyperClixTray {
     }
 
     fn icon_pixmap(&self) -> Vec<Icon> {
-        vec![render_tray_icon(self.summary.connected)]
+        tray_icons().to_vec()
     }
 
     fn tool_tip(&self) -> ToolTip {
@@ -237,68 +238,69 @@ async fn launch_or_activate_ui(daemon: &HyperClixDaemon, action: &str) {
     }
 }
 
-/// Render a high-contrast 32x32 ARGB32 smartphone + status dot icon visible on both
-/// light (e.g. KDE Breeze Light) and dark panels without external assets.
-fn render_tray_icon(connected: bool) -> Icon {
-    const SIZE: i32 = 32;
-    let mut data = vec![0u8; (SIZE * SIZE * 4) as usize];
-    let set_px = |buf: &mut [u8], x: i32, y: i32, a: u8, r: u8, g: u8, b: u8| {
-        if (0..SIZE).contains(&x) && (0..SIZE).contains(&y) {
-            let idx = ((y * SIZE + x) * 4) as usize;
-            buf[idx] = a;
-            buf[idx + 1] = r;
-            buf[idx + 2] = g;
-            buf[idx + 3] = b;
-        }
-    };
+/// Miuix `PhoneBackupRestore` symbol (Apache-2.0). The SVG source is rendered
+/// at each exact tray size because StatusNotifierItem only carries ARGB32 pixmaps.
+const TRAY_SIZES: [i32; 6] = [22, 24, 32, 48, 64, 128];
+const TRAY_PNGS: [&[u8]; 6] = [
+    include_bytes!("../assets/tray-22.png"),
+    include_bytes!("../assets/tray-24.png"),
+    include_bytes!("../assets/tray-32.png"),
+    include_bytes!("../assets/tray-48.png"),
+    include_bytes!("../assets/tray-64.png"),
+    include_bytes!("../assets/tray-128.png"),
+];
 
-    // Solid dark-slate smartphone chassis (#1E232B) with crisp light rim (#E8EAED)
-    // and inner screen (#313A49) so it pops cleanly on both white and black panels.
-    for y in 2..=29 {
-        for x in 7..=24 {
-            let corner = (x == 7 || x == 24) && (y == 2 || y == 29);
-            if corner {
-                continue;
-            }
-            let on_rim = x == 7 || x == 24 || y == 2 || y == 29;
-            let on_bezel = x == 8 || x == 23 || y == 3 || y == 4 || y == 27 || y == 28;
-            if on_rim {
-                set_px(&mut data, x, y, 225, 232, 234, 237);
-            } else if on_bezel {
-                set_px(&mut data, x, y, 255, 30, 35, 43);
-            } else {
-                set_px(&mut data, x, y, 255, 49, 58, 73);
-            }
-        }
-    }
-    // Top speaker notch & bottom home gesture bar
-    for x in 13..=18 {
-        set_px(&mut data, x, 6, 200, 175, 184, 198);
-        set_px(&mut data, x, 24, 245, 240, 242, 245);
-    }
+static TRAY_ICONS: OnceLock<Vec<Icon>> = OnceLock::new();
 
-    // Status indicator dot in bottom-right corner (center 24, 24, radius 4.5)
-    let (dr, dg, db) = if connected {
-        (46u8, 204u8, 113u8) // Vivid emerald #2ECC71
-    } else {
-        (156u8, 163u8, 175u8) // Medium slate #9CA3AF
-    };
-    for y in 18..=30 {
-        for x in 18..=30 {
-            let dx = x - 24;
-            let dy = y - 24;
-            let d2 = dx * dx + dy * dy;
-            if d2 <= 16 {
-                set_px(&mut data, x, y, 255, dr, dg, db);
-            } else if d2 <= 28 {
-                set_px(&mut data, x, y, 255, 24, 28, 35);
-            }
-        }
+fn tray_icons() -> &'static [Icon] {
+    TRAY_ICONS.get_or_init(|| {
+        TRAY_SIZES
+            .iter()
+            .zip(TRAY_PNGS)
+            .map(|(&size, png)| {
+                let image = image::load_from_memory_with_format(png, image::ImageFormat::Png)
+                    .expect("embedded tray icon must be a valid PNG")
+                    .to_rgba8();
+                assert_eq!(
+                    image.dimensions(),
+                    (size as u32, size as u32),
+                    "embedded tray icon must be {size}x{size}"
+                );
+                let mut data = Vec::with_capacity((size * size * 4) as usize);
+                for pixel in image.pixels() {
+                    let [r, g, b, a] = pixel.0;
+                    data.extend_from_slice(&[a, r, g, b]);
+                }
+                Icon {
+                    width: size,
+                    height: size,
+                    data,
+                }
+            })
+            .collect()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pixel(icon: &Icon, x: i32, y: i32) -> [u8; 4] {
+        let index = ((y * icon.width + x) * 4) as usize;
+        [
+            icon.data[index],
+            icon.data[index + 1],
+            icon.data[index + 2],
+            icon.data[index + 3],
+        ]
     }
 
-    Icon {
-        width: SIZE,
-        height: SIZE,
-        data,
+    #[test]
+    fn tray_icons_cover_panel_sizes_as_argb() {
+        for (icon, &size) in tray_icons().iter().zip(&TRAY_SIZES) {
+            assert_eq!((icon.width, icon.height), (size, size));
+            assert_eq!(icon.data.len(), (size * size * 4) as usize);
+            assert_eq!(pixel(icon, 0, 0)[0], 0, "canvas corner must stay transparent");
+        }
     }
 }
