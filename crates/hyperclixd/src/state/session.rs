@@ -3,9 +3,11 @@
 use super::{ActiveSession, DaemonState, HyperClixDaemon, ReceiveSettings};
 use hyperclix_core::{
     Session, SessionEvent,
-    mishare::{MiShare, TransferEvent, TransferTask},
+    mishare::{FileInfo, MiShare, TransferEvent, TransferTask, TransferredFile},
 };
-use hyperclix_ipc::SessionSummary;
+use hyperclix_ipc::{
+    SessionSummary, TransferEventDto, TransferFileInfoDto, TransferSummaryDto, TransferredFileDto,
+};
 use std::time::Duration;
 use tokio::{
     sync::{Mutex, watch},
@@ -166,7 +168,7 @@ impl HyperClixDaemon {
             };
         if !emitted_terminal
             && is_terminal_transfer(&final_state)
-            && let Ok(json) = serde_json::to_string(&final_state)
+            && let Ok(json) = serde_json::to_string(&transfer_event_to_dto(&final_state))
             && let Some(em) = self.emitter()
         {
             let _ = HyperClixDaemon::transfer_event(&em, &json).await;
@@ -198,7 +200,7 @@ impl HyperClixDaemon {
                 match t_events.recv().await {
                     Ok(ev) => {
                         let terminal = is_terminal_transfer(&ev);
-                        if let Ok(json) = serde_json::to_string(&ev)
+                        if let Ok(json) = serde_json::to_string(&transfer_event_to_dto(&ev))
                             && let Some(em) = daemon.emitter()
                         {
                             let _ = HyperClixDaemon::transfer_event(&em, &json).await;
@@ -238,6 +240,54 @@ fn is_connect_cancelled(
     current_seq: u64,
 ) -> bool {
     cancelled.is_some_and(|c| *c.borrow()) || connect_seq.is_some_and(|seq| current_seq != seq)
+}
+
+pub(crate) fn transfer_event_to_dto(ev: &TransferEvent) -> TransferEventDto {
+    let map_info = |info: &FileInfo| TransferFileInfoDto {
+        name: info.name.clone(),
+        size: info.size,
+        id: info.id.clone(),
+        hash: info.hash.clone(),
+        mime_type: info.mime_type.clone(),
+    };
+    let map_file = |file: &TransferredFile| TransferredFileDto {
+        info: map_info(&file.info),
+        path: file.path.display().to_string(),
+    };
+    match ev {
+        TransferEvent::Preparing => TransferEventDto::Preparing,
+        TransferEvent::WaitingForIncoming => TransferEventDto::WaitingForIncoming,
+        TransferEvent::WaitingForPhone => TransferEventDto::WaitingForPhone,
+        TransferEvent::Offer(files) => TransferEventDto::Offer {
+            files: files.iter().map(map_info).collect(),
+        },
+        TransferEvent::Progress {
+            filename,
+            transferred,
+            total,
+            file_index,
+            file_count,
+        } => TransferEventDto::Progress {
+            filename: filename.clone(),
+            transferred: *transferred,
+            total: *total,
+            file_index: *file_index,
+            file_count: *file_count,
+        },
+        TransferEvent::FileComplete(file) => TransferEventDto::FileComplete {
+            file: map_file(file),
+        },
+        TransferEvent::Complete(summary) => TransferEventDto::Complete {
+            summary: TransferSummaryDto {
+                files: summary.files.iter().map(map_file).collect(),
+                bytes: summary.bytes,
+            },
+        },
+        TransferEvent::Cancelled => TransferEventDto::Cancelled,
+        TransferEvent::Failed(error) => TransferEventDto::Failed {
+            error: error.clone(),
+        },
+    }
 }
 
 fn is_terminal_transfer(ev: &TransferEvent) -> bool {

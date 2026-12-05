@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { api } from '../lib/api';
+import { api, formatLinkBadge } from '../lib/api';
 import { RESIZE_HANDLES, computeCanvasDisplaySize } from '../lib/viewerGeometry';
 import { ViewerToolbar } from '../components/ViewerToolbar';
 import { useI18n } from '../lib/i18n';
@@ -34,9 +34,7 @@ export function ViewerWindow({ streamId }: ViewerWindowProps) {
 
   const canvasDisplaySize = computeCanvasDisplaySize(stream.viewportSize, stream.phoneDims);
   const volPercent = Math.round(stream.gainBp / 100);
-  const linkKind = stream.bootstrap?.meta.link_kind ?? null;
-  const linkBadge =
-    linkKind === 'direct' ? 'P2P' : linkKind === 'lan' ? 'LAN' : linkKind ? linkKind.toUpperCase() : null;
+  const linkBadge = formatLinkBadge(stream.bootstrap?.meta.link_kind) || null;
   const title =
     stream.bootstrap?.meta.kind === 'screen'
       ? stream.bootstrap.meta.app_name ||

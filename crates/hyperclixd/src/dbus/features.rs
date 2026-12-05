@@ -1,6 +1,10 @@
 //! D-Bus clipboard, MiShare transfer, relay, app, screen, and camera handlers.
 
-use crate::{account::dbus_err, clipboard_bridge::now_epoch_ms, state::HyperClixDaemon};
+use crate::{
+    account::dbus_err,
+    clipboard_bridge::now_epoch_ms,
+    state::{HyperClixDaemon, transfer_event_to_dto},
+};
 use hyperclix_core::{
     desktop::AppOptions,
     mishare::{MiShare, TransferEvent},
@@ -103,7 +107,7 @@ impl HyperClixDaemon {
                                     | TransferEvent::Cancelled
                                     | TransferEvent::Failed(_)
                             );
-                            if let Ok(json) = serde_json::to_string(&ev)
+                            if let Ok(json) = serde_json::to_string(&transfer_event_to_dto(&ev))
                                 && let Some(em) = daemon.emitter()
                             {
                                 let _ = HyperClixDaemon::transfer_event(&em, &json).await;
@@ -127,7 +131,8 @@ impl HyperClixDaemon {
                                             | TransferEvent::Cancelled
                                             | TransferEvent::Failed(_)
                                     );
-                                    if let Ok(json) = serde_json::to_string(&ev)
+                                    if let Ok(json) =
+                                        serde_json::to_string(&transfer_event_to_dto(&ev))
                                         && let Some(em) = daemon.emitter()
                                     {
                                         let _ = HyperClixDaemon::transfer_event(&em, &json).await;
@@ -145,7 +150,8 @@ impl HyperClixDaemon {
                             }
                         }
                         if !emitted_terminal
-                            && let Ok(json) = serde_json::to_string(&final_ev)
+                            && let Ok(json) =
+                                serde_json::to_string(&transfer_event_to_dto(&final_ev))
                             && let Some(em) = daemon.emitter()
                         {
                             let _ = HyperClixDaemon::transfer_event(&em, &json).await;

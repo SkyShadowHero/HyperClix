@@ -11,6 +11,7 @@ use std::{
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub(crate) struct LastDeviceConfig {
     pub name: String,
     pub ble_address: Option<String>,
@@ -20,11 +21,13 @@ pub(crate) struct LastDeviceConfig {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(default)]
 pub(crate) struct AppConfig {
     pub eula_accepted: bool,
     pub onboarding_completed: bool,
     /// `"system"` | `"dark"` | `"light"`
+    #[cfg_attr(feature = "ts-export", ts(type = "'system' | 'dark' | 'light'"))]
     pub theme: String,
     #[serde(flatten)]
     pub daemon: DaemonSettings,
@@ -47,6 +50,7 @@ pub(crate) struct AppConfig {
     /// Last successfully connected phone for one-click reconnect (cleared automatically if reconnect fails).
     pub last_device: Option<LastDeviceConfig>,
     /// Last user-resized canvas dimensions per Android package (`package -> (width, height)`).
+    #[cfg_attr(feature = "ts-export", ts(type = "Record<string, [number, number]>"))]
     pub app_window_sizes: BTreeMap<String, (u32, u32)>,
 }
 

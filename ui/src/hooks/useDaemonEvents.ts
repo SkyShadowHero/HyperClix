@@ -6,10 +6,12 @@ import {
   type AppConfig,
   type ClipboardHistoryEntry,
   type LogEntryDto,
+  type LoginFinishedPayload,
   type PhoneAppUiDto,
   type RelayEventDto,
   type RelayStateDto,
   type SessionSummary,
+  type TransferEventDto,
 } from '../lib/api';
 import { translate } from '../lib/i18n';
 import type { NavTab } from '../components/Sidebar';
@@ -56,15 +58,14 @@ interface UseDaemonEventsParams {
   handleOpenDesktop: () => Promise<void>;
 }
 
-function handleTransferPayload(
-  rawPayload: string,
+function handleTransferEvent(
+  ev: TransferEventDto,
   setTransferState: Dispatch<SetStateAction<TransferUiState | null>>,
   setActiveTransferIds: Dispatch<SetStateAction<string[]>>,
   notify: (kind: 'info' | 'error', text: string) => void,
 ) {
-  const ev = JSON.parse(rawPayload) as unknown;
-  if (typeof ev === 'string') {
-    if (ev === 'Preparing') {
+  switch (ev.kind) {
+    case 'preparing':
       setTransferState({
         status: translate('app.transfer.preparing'),
         filename: '',
@@ -74,7 +75,8 @@ function handleTransferPayload(
         fileCount: 0,
         active: true,
       });
-    } else if (ev === 'WaitingForPhone') {
+      return;
+    case 'waiting_for_phone':
       setTransferState((prev) => ({
         ...(prev ?? {
           filename: '',
@@ -86,52 +88,47 @@ function handleTransferPayload(
         status: translate('app.transfer.waitingAccept'),
         active: true,
       }));
-    } else if (ev === 'Cancelled') {
+      return;
+    case 'progress':
+      setTransferState({
+        status: translate('app.transfer.transferring'),
+        filename: ev.filename,
+        transferred: ev.transferred,
+        total: ev.total,
+        fileIndex: ev.file_index,
+        fileCount: ev.file_count,
+        active: true,
+      });
+      return;
+    case 'complete':
+      setTransferState((prev) =>
+        prev
+          ? {
+              ...prev,
+              status: translate('app.transfer.completed'),
+              transferred: prev.total,
+              active: false,
+            }
+          : null,
+      );
+      setActiveTransferIds([]);
+      notify('info', translate('app.toast.transferComplete'));
+      return;
+    case 'cancelled':
       setTransferState((prev) =>
         prev ? { ...prev, status: translate('app.transfer.cancelled'), active: false } : null,
       );
       setActiveTransferIds([]);
-    }
-    return;
-  }
-
-  if (!ev || typeof ev !== 'object') return;
-  const obj = ev as Record<string, unknown>;
-  if ('Progress' in obj && typeof obj.Progress === 'object' && obj.Progress) {
-    const p = obj.Progress as {
-      filename: string;
-      transferred: number;
-      total: number;
-      file_index: number;
-      file_count: number;
-    };
-    setTransferState({
-      status: translate('app.transfer.transferring'),
-      filename: p.filename,
-      transferred: p.transferred,
-      total: p.total,
-      fileIndex: p.file_index,
-      fileCount: p.file_count,
-      active: true,
-    });
-  } else if ('Complete' in obj) {
-    setTransferState((prev) =>
-      prev
-        ? {
-            ...prev,
-            status: translate('app.transfer.completed'),
-            transferred: prev.total,
-            active: false,
-          }
-        : null,
-    );
-    setActiveTransferIds([]);
-    notify('info', translate('app.toast.transferComplete'));
-  } else if ('Failed' in obj) {
-    const msg = String(obj.Failed);
-    setTransferState((prev) => (prev ? { ...prev, status: msg, active: false } : null));
-    setActiveTransferIds([]);
-    notify('error', msg);
+      return;
+    case 'failed':
+      setTransferState((prev) => (prev ? { ...prev, status: ev.error, active: false } : null));
+      setActiveTransferIds([]);
+      notify('error', ev.error);
+      return;
+    case 'waiting_for_incoming':
+    case 'offer':
+    case 'file_complete':
+      return;
   }
 }
 
@@ -158,24 +155,20 @@ export function useDaemonEvents({
   // Subscribe to all hyperclixd D-Bus events forwarded by Tauri
   useEffect(() => {
     const subs = [
-      listen<string>('daemon://session-state', (e) => {
-        try {
-          const s = JSON.parse(e.payload) as SessionSummary;
-          const dropped = wasConnectedRef.current && !s.connected;
-          wasConnectedRef.current = s.connected;
-          setSession(s);
-          if (s.connected) {
-            setReconnectPrompt(null);
-          } else {
-            setApps([]);
-            setRelayState(DEFAULT_RELAY);
-            if (dropped && !manualDisconnectRef.current && configRef.current?.last_device) {
-              setReconnectPrompt(configRef.current.last_device.name || translate('common.phone'));
-            }
-            manualDisconnectRef.current = false;
+      listen<SessionSummary>('daemon://session-state', (e) => {
+        const s = e.payload;
+        const dropped = wasConnectedRef.current && !s.connected;
+        wasConnectedRef.current = s.connected;
+        setSession(s);
+        if (s.connected) {
+          setReconnectPrompt(null);
+        } else {
+          setApps([]);
+          setRelayState(DEFAULT_RELAY);
+          if (dropped && !manualDisconnectRef.current && configRef.current?.last_device) {
+            setReconnectPrompt(configRef.current.last_device.name || translate('common.phone'));
           }
-        } catch {
-          // ignore
+          manualDisconnectRef.current = false;
         }
       }),
       listen<LogEntryDto[]>('log://entries', (e) => {
@@ -186,7 +179,7 @@ export function useDaemonEvents({
       listen<string>('daemon://error', (e) => {
         notify('error', e.payload);
       }),
-      listen<{ ok: boolean; message: string }>('daemon://login-finished', (e) => {
+      listen<LoginFinishedPayload>('daemon://login-finished', (e) => {
         notify(
           e.payload.ok ? 'info' : 'error',
           e.payload.ok
@@ -198,44 +191,38 @@ export function useDaemonEvents({
           void refreshAccounts();
         }
       }),
-      listen<string>('daemon://clipboard-history', (e) => {
-        try {
-          const entry = JSON.parse(e.payload) as ClipboardHistoryEntry;
-          setClipboardHistory((prev) => [entry, ...prev].slice(0, 30));
-        } catch {
-          // ignore
-        }
+      listen<ClipboardHistoryEntry>('daemon://clipboard-history', (e) => {
+        setClipboardHistory((prev) => [e.payload, ...prev].slice(0, 30));
       }),
-      listen<string>('daemon://relay', (e) => {
-        try {
-          const ev = JSON.parse(e.payload) as RelayEventDto;
-          if (ev.kind === 'app_changed') {
+      listen<RelayEventDto>('daemon://relay', (e) => {
+        const ev = e.payload;
+        switch (ev.kind) {
+          case 'app_changed':
             setRelayState((prev) => ({ ...prev, enabled: true, app: ev.app }));
-          } else if (ev.kind === 'content') {
+            break;
+          case 'content':
             setRelayState((prev) => ({ ...prev, enabled: true, content: ev.content }));
-          } else if (ev.kind === 'closed') {
+            break;
+          case 'closed':
             setRelayState(DEFAULT_RELAY);
-          } else if (ev.kind === 'mirror_requested') {
+            break;
+          case 'mirror_requested':
             if (configRef.current?.auto_open_phone_mirror) {
               void api.openDesktopViewer().catch((err) => notify('error', String(err)));
             }
-          } else if (ev.kind === 'attach_requested') {
+            break;
+          case 'attach_requested':
             if (configRef.current?.auto_open_phone_mirror) {
               void api.attachScreenViewer().catch((err) => notify('error', String(err)));
             }
-          } else if (ev.kind === 'error') {
+            break;
+          case 'error':
             notify('error', ev.error);
-          }
-        } catch {
-          // ignore
+            break;
         }
       }),
-      listen<string>('daemon://transfer', (e) => {
-        try {
-          handleTransferPayload(e.payload, setTransferState, setActiveTransferIds, notify);
-        } catch {
-          // ignore
-        }
+      listen<TransferEventDto>('daemon://transfer', (e) => {
+        handleTransferEvent(e.payload, setTransferState, setActiveTransferIds, notify);
       }),
       listen<AppConfig>('config://updated', (e) => {
         setConfig(e.payload);

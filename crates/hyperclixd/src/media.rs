@@ -70,7 +70,7 @@ impl HyperClixDaemon {
             app_name: cfg.app_name,
             hint: stream_hints::DESKTOP_TS.into(),
             focus_muted: screen.focus_muted(),
-            link_kind: screen.link_kind().map(|k| k.to_string()),
+            link_kind: screen.link_kind().map(|k| format!("{k:?}")),
         };
         let meta_json = match serde_json::to_string(&meta) {
             Ok(json) => json,
@@ -232,7 +232,7 @@ impl HyperClixDaemon {
             height: opts.height,
             fps: 30,
             hint: hint.into(),
-            link_kind: session.link_kind().map(|k| k.to_string()),
+            link_kind: session.link_kind().map(|k| format!("{k:?}")),
         };
         let meta_json = match serde_json::to_string(&meta) {
             Ok(json) => json,

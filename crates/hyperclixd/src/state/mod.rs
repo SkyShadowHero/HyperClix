@@ -5,6 +5,8 @@ mod session;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use session::transfer_event_to_dto;
+
 use crate::{clipboard_bridge::ClipboardBridge, i18n, tray::HyperClixTray};
 use hyperclix_core::{
     Account, Session,

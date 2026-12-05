@@ -3,24 +3,27 @@ use crate::video_server::VideoServer;
 use anyhow::{Context, Result};
 use futures_util::StreamExt;
 use hyperclix_ipc::{
-    DAEMON_BUS_NAME, DAEMON_INTERFACE, DAEMON_OBJECT_PATH, DaemonClient, SessionSummary, actions,
-    events, process, signals,
+    ClipboardContentDto, ClipboardHistoryEntry, DAEMON_BUS_NAME, DAEMON_INTERFACE,
+    DAEMON_OBJECT_PATH, DaemonClient, LogEntryDto, RelayEventDto, ScreenConfigDto, SessionSummary,
+    TransferEventDto, actions, events, process, signals,
 };
-use serde::Serialize;
+use serde::{Serialize, de::DeserializeOwned};
 use std::{sync::Arc, time::Duration};
 use tauri::{AppHandle, Emitter, Manager};
 use zbus::Proxy;
 
 #[derive(Clone, Serialize)]
-struct LoginFinishedPayload {
-    ok: bool,
-    message: String,
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+pub(crate) struct LoginFinishedPayload {
+    pub ok: bool,
+    pub message: String,
 }
 
 #[derive(Clone, Serialize)]
-struct ScreenConfigEventPayload {
-    stream_id: String,
-    config_json: String,
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+pub(crate) struct ScreenConfigEventPayload {
+    pub stream_id: String,
+    pub config: ScreenConfigDto,
 }
 
 /// Connect to `hyperclixd`, auto-spawning the user daemon if not yet online.
@@ -44,14 +47,17 @@ pub(crate) async fn ensure_daemon() -> Result<DaemonClient> {
     anyhow::bail!("timed out waiting for hyperclixd to come online; check logs")
 }
 
-const STRING_SIGNAL_EVENTS: &[(&str, &str)] = &[
-    (signals::SESSION_STATE_CHANGED, events::SESSION_STATE),
-    (signals::CLIPBOARD_CONTENT_RECEIVED, events::CLIPBOARD_CONTENT),
-    (signals::CLIPBOARD_HISTORY_UPDATED, events::CLIPBOARD_HISTORY),
-    (signals::TRANSFER_EVENT, events::TRANSFER),
-    (signals::RELAY_EVENT, events::RELAY),
-    (signals::ERROR_OCCURRED, events::ERROR),
-];
+fn forward_json_signal<T: DeserializeOwned + Serialize + Clone>(
+    app: &AppHandle,
+    signal: &zbus::Message,
+    event: &str,
+) {
+    if let Ok(json) = signal.body().deserialize::<String>()
+        && let Ok(payload) = serde_json::from_str::<T>(&json)
+    {
+        let _ = app.emit(event, payload);
+    }
+}
 
 /// Forward every Session D-Bus signal from `hyperclixd` to the Tauri frontend,
 /// invalidate cached `DaemonClient` + close streams if `hyperclixd` leaves the bus,
@@ -102,9 +108,7 @@ pub(crate) fn spawn_signal_forwarder(
                             tracing::warn!("[ui] hyperclixd left Session D-Bus; invalidating cached client");
                             *daemon_slot.lock().await = None;
                             video.close_all().await;
-                            if let Ok(json) = serde_json::to_string(&SessionSummary::disconnected()) {
-                                let _ = app.emit(events::SESSION_STATE, json);
-                            }
+                            let _ = app.emit(events::SESSION_STATE, SessionSummary::disconnected());
                         }
                         Some(Some(_)) => {}
                         None => break,
@@ -127,19 +131,29 @@ async fn dispatch_daemon_signal(app: &AppHandle, video: &VideoServer, signal: &z
     let Some(member) = header.member().map(|m| m.as_str()) else {
         return;
     };
-    if let Some((_, event)) = STRING_SIGNAL_EVENTS.iter().find(|(name, _)| *name == member) {
-        if let Ok(payload) = signal.body().deserialize::<String>() {
-            let _ = app.emit(event, payload);
-        }
-        return;
-    }
     match member {
-        signals::LOGS_EMITTED => {
-            if let Ok(json) = signal.body().deserialize::<String>()
-                && let Ok(entries) = serde_json::from_str::<Vec<hyperclix_ipc::LogEntryDto>>(&json)
-            {
-                let _ = app.emit(events::LOG_ENTRIES, entries);
+        signals::SESSION_STATE_CHANGED => {
+            forward_json_signal::<SessionSummary>(app, signal, events::SESSION_STATE);
+        }
+        signals::CLIPBOARD_CONTENT_RECEIVED => {
+            forward_json_signal::<ClipboardContentDto>(app, signal, events::CLIPBOARD_CONTENT);
+        }
+        signals::CLIPBOARD_HISTORY_UPDATED => {
+            forward_json_signal::<ClipboardHistoryEntry>(app, signal, events::CLIPBOARD_HISTORY);
+        }
+        signals::TRANSFER_EVENT => {
+            forward_json_signal::<TransferEventDto>(app, signal, events::TRANSFER);
+        }
+        signals::RELAY_EVENT => {
+            forward_json_signal::<RelayEventDto>(app, signal, events::RELAY);
+        }
+        signals::ERROR_OCCURRED => {
+            if let Ok(message) = signal.body().deserialize::<String>() {
+                let _ = app.emit(events::ERROR, message);
             }
+        }
+        signals::LOGS_EMITTED => {
+            forward_json_signal::<Vec<LogEntryDto>>(app, signal, events::LOG_ENTRIES);
         }
         signals::LOGIN_FINISHED => {
             if let Ok((ok, message)) = signal.body().deserialize::<(bool, String)>() {
@@ -155,13 +169,12 @@ async fn dispatch_daemon_signal(app: &AppHandle, video: &VideoServer, signal: &z
             }
         }
         signals::SCREEN_CONFIG_CHANGED => {
-            if let Ok((stream_id, config_json)) = signal.body().deserialize::<(String, String)>() {
+            if let Ok((stream_id, config_json)) = signal.body().deserialize::<(String, String)>()
+                && let Ok(config) = serde_json::from_str::<ScreenConfigDto>(&config_json)
+            {
                 let _ = app.emit(
                     events::SCREEN_CONFIG,
-                    ScreenConfigEventPayload {
-                        stream_id,
-                        config_json,
-                    },
+                    ScreenConfigEventPayload { stream_id, config },
                 );
             }
         }
