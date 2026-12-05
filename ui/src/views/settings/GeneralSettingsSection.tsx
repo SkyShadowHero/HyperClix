@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { AppConfig } from '../../lib/api';
 import { Select } from '../../components/Select';
+import { Switch } from '../../components/SettingToggleRow';
 import { useI18n } from '../../lib/i18n';
 
 interface GeneralSettingsSectionProps {
@@ -88,14 +89,13 @@ export function GeneralSettingsSection({
             </div>
           )}
         </div>
-        <button
-          type="button"
-          disabled={backgroundBlurSupported === false}
-          data-on={config.background_blur && backgroundBlurSupported !== false}
-          onClick={() =>
+        <Switch
+          checked={config.background_blur && backgroundBlurSupported === true}
+          disabled={backgroundBlurSupported !== true}
+          ariaLabel={t('settings.backgroundBlur')}
+          onToggle={() =>
             onSaveConfig({ ...config, background_blur: !config.background_blur })
           }
-          className="ln-switch shrink-0"
         />
       </div>
 

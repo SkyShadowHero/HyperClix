@@ -48,13 +48,24 @@ export function useAppBootstrap() {
   const backgroundBlur = config?.background_blur;
   useEffect(() => {
     if (backgroundBlur === undefined || backgroundBlurSupported === null) return;
-    const enabled = backgroundBlur && backgroundBlurSupported;
-    document.documentElement.dataset.backgroundBlur = String(enabled);
-    void api.setBackgroundBlur(enabled).catch((err) => {
+    if (!backgroundBlurSupported) {
       document.documentElement.dataset.backgroundBlur = 'false';
+      return;
+    }
+    let cancelled = false;
+    document.documentElement.dataset.backgroundBlur = String(backgroundBlur);
+    void api.setBackgroundBlur(backgroundBlur).catch((err) => {
+      if (cancelled) return;
+      document.documentElement.dataset.backgroundBlur = 'false';
+      if (backgroundBlur) {
+        setBackgroundBlurSupported(false);
+      }
       console.error('[ui] background blur unavailable:', err);
     });
-  }, [backgroundBlur, backgroundBlurSupported]);
+    return () => {
+      cancelled = true;
+    };
+  }, [backgroundBlur, backgroundBlurSupported, setBackgroundBlurSupported]);
 
   // Bootstrap config + daemon state on mount
   useEffect(() => {

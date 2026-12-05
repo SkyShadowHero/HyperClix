@@ -77,13 +77,9 @@ html[data-background-blur="true"] {
   --hc-shell-bg: rgba(var(--hc-shell-rgb), 0.85);
 }
 
-/* One translucent shell layer: the root already paints 0.85, so the sidebar
-   must not stack a second 0.85 over it when blur is enabled. */
+/* The root container paints `--hc-shell-bg` in both opaque and translucent
+   modes, so the sidebar stays transparent to avoid double-layering alpha. */
 .ln-sidebar {
-  background: var(--hc-shell-bg);
-}
-
-html[data-background-blur="true"] .ln-sidebar {
   background: transparent;
 }
 
