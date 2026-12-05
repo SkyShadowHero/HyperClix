@@ -27,8 +27,7 @@ impl MediaPlayer {
                 av::init()?;
                 let io = av::format::context::StreamIo::from_read(reader)?;
                 let mut dict = av::Dictionary::new();
-                let (probesize, analyzeduration) =
-                    probe_options(hint, hint == "desktop.ts" && options.audio);
+                let (probesize, analyzeduration) = probe_options(hint, options.audio);
                 dict.set("probesize", probesize);
                 dict.set("analyzeduration", analyzeduration);
                 dict.set("fflags", "+discardcorrupt");

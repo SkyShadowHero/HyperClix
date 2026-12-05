@@ -18,8 +18,9 @@ impl HyperClixDaemon {
             .state
             .lock()
             .await
-            .clipboard
-            .clone()
+            .active
+            .as_ref()
+            .and_then(|a| a.clipboard.clone())
             .ok_or_else(|| fdo::Error::Failed("clipboard sync is not enabled".into()))?;
         clip.send_text(text).await.map_err(dbus_err)?;
         self.record_clipboard_entry(ClipboardHistoryEntry {
@@ -53,13 +54,17 @@ impl HyperClixDaemon {
     }
 
     pub(super) async fn handle_send_files(&self, paths: Vec<String>) -> fdo::Result<String> {
-        let (session, name) = {
+        let (session, name, expected_session_id) = {
             let st = self.state.lock().await;
-            let session = st
+            let active = st
+                .active
+                .as_ref()
+                .ok_or_else(|| fdo::Error::Failed("not connected to phone".into()))?;
+            let session = active
                 .session
                 .clone()
                 .ok_or_else(|| fdo::Error::Failed("not connected to phone".into()))?;
-            (session, st.device_name.clone())
+            (session, active.device_name.clone(), st.session_id)
         };
         let path_bufs: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
         let share = MiShare::new(session, name);
@@ -67,11 +72,19 @@ impl HyperClixDaemon {
         let transfer_id = uuid::Uuid::new_v4().simple().to_string();
         let mut rx = task.subscribe();
         let task_for_state = task.clone();
-        self.state
-            .lock()
-            .await
-            .transfers
-            .insert(transfer_id.clone(), task);
+        {
+            let mut st = self.state.lock().await;
+            let session_id = st.session_id;
+            match st.active.as_mut() {
+                Some(active) if session_id == expected_session_id => {
+                    active.transfers.insert(transfer_id.clone(), task);
+                }
+                _ => {
+                    task.cancel();
+                    return Err(fdo::Error::Failed("not connected to phone".into()));
+                }
+            }
+        }
         let daemon = self.clone();
         let tid = transfer_id.clone();
         tokio::spawn(async move {
@@ -141,20 +154,35 @@ impl HyperClixDaemon {
                     }
                 }
             }
-            daemon.state.lock().await.transfers.remove(&tid);
+            if let Some(active) = daemon.state.lock().await.active.as_mut() {
+                active.transfers.remove(&tid);
+            }
         });
         Ok(transfer_id)
     }
 
     pub(super) async fn handle_cancel_transfer(&self, transfer_id: &str) -> fdo::Result<()> {
-        if let Some(task) = self.state.lock().await.transfers.remove(transfer_id) {
+        if let Some(task) = self
+            .state
+            .lock()
+            .await
+            .active
+            .as_mut()
+            .and_then(|a| a.transfers.remove(transfer_id))
+        {
             task.cancel();
         }
         Ok(())
     }
 
     pub(super) async fn handle_get_relay_state(&self) -> fdo::Result<String> {
-        let monitor = self.state.lock().await.relay.clone();
+        let monitor = self
+            .state
+            .lock()
+            .await
+            .active
+            .as_ref()
+            .and_then(|a| a.relay.clone());
         let dto = match monitor {
             Some(monitor) => {
                 let state = monitor.state();
@@ -176,8 +204,9 @@ impl HyperClixDaemon {
             .state
             .lock()
             .await
-            .relay
-            .clone()
+            .active
+            .as_ref()
+            .and_then(|a| a.relay.clone())
             .ok_or_else(|| fdo::Error::Failed("app relay is not enabled".into()))?;
         let result = match monitor.open_external_content().await.map_err(dbus_err)? {
             Some(RelayOpened::External(target)) => RelayOpenResult::External { target },
@@ -258,8 +287,9 @@ impl HyperClixDaemon {
             .state
             .lock()
             .await
-            .screens
-            .get(stream_id)
+            .active
+            .as_ref()
+            .and_then(|a| a.screens.get(stream_id))
             .map(|a| a.screen.clone())
             .ok_or_else(|| fdo::Error::InvalidArgs("unknown screen stream".into()))?;
         screen.resize_app(width, height).await.map_err(dbus_err)
@@ -276,8 +306,9 @@ impl HyperClixDaemon {
             .state
             .lock()
             .await
-            .screens
-            .get(stream_id)
+            .active
+            .as_ref()
+            .and_then(|a| a.screens.get(stream_id))
             .map(|a| a.screen.clone())
             .ok_or_else(|| fdo::Error::InvalidArgs("unknown screen stream".into()))?;
         let path_bufs: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
@@ -291,8 +322,9 @@ impl HyperClixDaemon {
     ) -> fdo::Result<()> {
         let st = self.state.lock().await;
         let active = st
-            .screens
-            .get(stream_id)
+            .active
+            .as_ref()
+            .and_then(|a| a.screens.get(stream_id))
             .ok_or_else(|| fdo::Error::InvalidArgs("unknown screen stream".into()))?;
         if let Some(bridge) = &active.bridge {
             bridge.request_keyframe();

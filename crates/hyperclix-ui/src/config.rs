@@ -26,16 +26,11 @@ pub(crate) struct AppConfig {
     pub onboarding_completed: bool,
     /// `"system"` | `"dark"` | `"light"`
     pub theme: String,
-    /// `"auto"` or locale code matching `ui/src/locales/<code>.json` (e.g. `"zh-CN"`, `"en-US"`).
-    pub language: String,
+    #[serde(flatten)]
+    pub daemon: DaemonSettings,
     pub device_name: String,
     pub preferred_wifi_iface: String,
     pub preferred_lan_ip: String,
-    pub received_dir: String,
-    /// Save incoming files flat in `received_dir` (auto-numbering duplicates) instead of creating a subfolder per transfer.
-    pub received_flat: bool,
-    /// Show a Freedesktop desktop notification when incoming files finish transferring.
-    pub notify_on_receive: bool,
     pub auto_enable_clipboard: bool,
     pub auto_enable_relay: bool,
     pub auto_open_phone_mirror: bool,
@@ -61,13 +56,10 @@ impl Default for AppConfig {
             eula_accepted: false,
             onboarding_completed: false,
             theme: "system".into(),
-            language: "auto".into(),
+            daemon: DaemonSettings::default(),
             device_name: default_hostname(),
             preferred_wifi_iface: String::new(),
             preferred_lan_ip: String::new(),
-            received_dir: String::new(),
-            received_flat: true,
-            notify_on_receive: true,
             auto_enable_clipboard: true,
             auto_enable_relay: true,
             auto_open_phone_mirror: true,
@@ -87,10 +79,9 @@ impl Default for AppConfig {
 impl AppConfig {
     pub(crate) fn daemon_settings(&self) -> DaemonSettings {
         DaemonSettings {
-            received_dir: self.received_dir.trim().to_owned(),
-            received_flat: self.received_flat,
-            notify_on_receive: self.notify_on_receive,
-            language: self.language.trim().to_owned(),
+            received_dir: self.daemon.received_dir.trim().to_owned(),
+            language: self.daemon.language.trim().to_owned(),
+            ..self.daemon
         }
     }
 }
@@ -172,5 +163,40 @@ mod tests {
         let loaded = load_config_from(&path);
         assert_eq!(loaded, cfg);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn flattened_daemon_settings_stays_compatible_with_legacy_flat_json() {
+        let legacy = r#"{
+            "theme": "dark",
+            "language": "  zh-CN  ",
+            "received_dir": "  ~/Downloads/Phone  ",
+            "received_flat": false,
+            "notify_on_receive": false
+        }"#;
+        let cfg: AppConfig = serde_json::from_str(legacy).unwrap();
+        assert_eq!(cfg.theme, "dark");
+        assert_eq!(cfg.daemon.language, "  zh-CN  ");
+        assert_eq!(cfg.daemon.received_dir, "  ~/Downloads/Phone  ");
+        assert!(!cfg.daemon.received_flat);
+        assert!(!cfg.daemon.notify_on_receive);
+        assert_eq!(
+            cfg.daemon_settings(),
+            DaemonSettings {
+                received_dir: "~/Downloads/Phone".into(),
+                received_flat: false,
+                notify_on_receive: false,
+                language: "zh-CN".into(),
+            }
+        );
+
+        let partial: AppConfig = serde_json::from_str(r#"{"theme":"light"}"#).unwrap();
+        assert_eq!(partial.daemon, DaemonSettings::default());
+
+        let serialized: serde_json::Value = serde_json::to_value(&cfg).unwrap();
+        assert!(serialized.get("daemon").is_none());
+        assert_eq!(serialized["language"], "  zh-CN  ");
+        assert_eq!(serialized["received_flat"], false);
+        assert_eq!(serialized["notify_on_receive"], false);
     }
 }

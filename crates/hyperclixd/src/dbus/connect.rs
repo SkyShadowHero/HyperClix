@@ -166,8 +166,8 @@ impl HyperClixDaemon {
     pub(super) async fn handle_connect_ble_to_p2p(
         &self,
         ble_address: &str,
-        wifi_iface: &str,
         device_name: &str,
+        wifi_iface: &str,
     ) -> fdo::Result<String> {
         let account = self.require_account().await?;
         if account.profile() != DeviceProfile::Pc {
@@ -210,8 +210,8 @@ impl HyperClixDaemon {
         &self,
         ble_address: &str,
         local_ip: &str,
-        wifi_iface: &str,
         device_name: &str,
+        wifi_iface: &str,
     ) -> fdo::Result<String> {
         let account = self.require_account().await?;
         let preferred_local_ip = parse_optional_ipv4(local_ip, "local_ip")?;
@@ -272,7 +272,11 @@ impl HyperClixDaemon {
         guard.finish().await;
         let should_restart_relay = {
             let st = self.state.lock().await;
-            st.session_id == expected_session_id && st.relay.is_some() && st.screens.is_empty()
+            st.session_id == expected_session_id
+                && st
+                    .active
+                    .as_ref()
+                    .is_some_and(|a| a.relay.is_some() && a.screens.is_empty())
         };
         if should_restart_relay {
             tracing::info!(

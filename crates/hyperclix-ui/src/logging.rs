@@ -1,7 +1,7 @@
 //! UI tracing logger delegating core setup/reload to `hyperclix_ipc::logging`,
 //! while buffering recent entries and streaming batched `LogEntryDto` events to the WebView.
 use hyperclix_ipc::{
-    LogEntryDto,
+    LogEntryDto, events,
     logging::{self as ipc_logging, LogInitOptions},
     paths,
 };
@@ -70,7 +70,7 @@ pub(crate) fn attach_app(app: AppHandle) {
             {
                 batch.push(more);
             }
-            let _ = app.emit("log://entries", &batch);
+            let _ = app.emit(events::LOG_ENTRIES, &batch);
             batch.clear();
         }
     });

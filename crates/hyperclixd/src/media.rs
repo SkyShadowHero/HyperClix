@@ -8,7 +8,9 @@ use hyperclix_core::{
     camera::CameraOptions,
     desktop::{MouseAction, Screen, ScreenEvent},
 };
-use hyperclix_ipc::{CameraStreamMeta, ScreenConfigDto, ScreenInputDto, ScreenStreamMeta};
+use hyperclix_ipc::{
+    CameraStreamMeta, ScreenConfigDto, ScreenInputDto, ScreenStreamMeta, stream_hints,
+};
 use hyperclix_media::{CameraCodec, WfdBridge};
 use std::{os::unix::net::UnixStream as StdUnixStream, sync::Arc};
 use tokio::task::JoinHandle;
@@ -23,7 +25,7 @@ impl HyperClixDaemon {
     ) -> Result<(String, OwnedFd)> {
         let session_valid = {
             let st = self.state.lock().await;
-            st.session.is_some() && st.session_id == expected_session_id
+            st.active.is_some() && st.session_id == expected_session_id
         };
         if !session_valid {
             let _ = screen.close().await;
@@ -66,7 +68,7 @@ impl HyperClixDaemon {
             landscape: cfg.landscape,
             package: package.unwrap_or_default().to_owned(),
             app_name: cfg.app_name,
-            hint: "desktop.ts".into(),
+            hint: stream_hints::DESKTOP_TS.into(),
             focus_muted: screen.focus_muted(),
             link_kind: screen.link_kind().map(|k| k.to_string()),
         };
@@ -81,98 +83,101 @@ impl HyperClixDaemon {
 
         let stale = {
             let mut st = self.state.lock().await;
-            if st.session.is_none() || st.session_id != expected_session_id {
-                Some((bridge, screen))
-            } else {
-                let mut screen_events = screen.subscribe();
-                let audio_screen = screen.clone();
-                let audio_daemon = self.clone();
-                let audio_stream_id = stream_id.clone();
-                let watch_daemon = self.clone();
-                let watch_stream_id = stream_id.clone();
+            let session_id = st.session_id;
+            match st.active.as_mut() {
+                Some(active_session) if session_id == expected_session_id => {
+                    let mut screen_events = screen.subscribe();
+                    let audio_screen = screen.clone();
+                    let audio_daemon = self.clone();
+                    let audio_stream_id = stream_id.clone();
+                    let watch_daemon = self.clone();
+                    let watch_stream_id = stream_id.clone();
 
-                let audio_task: JoinHandle<()> = tokio::spawn(async move {
-                    loop {
-                        match screen_events.recv().await {
-                            Ok(ScreenEvent::ConfigurationChanged(cfg)) => {
-                                if cfg.configuration == 1
-                                    && let Some(active) = audio_daemon
-                                        .state
-                                        .lock()
-                                        .await
-                                        .screens
-                                        .get(&audio_stream_id)
-                                    && let Some(bridge) = &active.bridge
-                                {
-                                    bridge.request_keyframe();
-                                }
-                                if let Some(em) = audio_daemon.emitter() {
-                                    let dto = ScreenConfigDto {
-                                        session_id: cfg.session_id,
-                                        screen_id: cfg.screen_id,
-                                        width: cfg.width,
-                                        height: cfg.height,
-                                        real_width: cfg.real_width,
-                                        real_height: cfg.real_height,
-                                        landscape: cfg.landscape,
-                                        app_name: cfg.app_name,
-                                        configuration: cfg.configuration,
-                                    };
-                                    if let Ok(json) = serde_json::to_string(&dto) {
-                                        let _ = HyperClixDaemon::screen_config_changed(
+                    let audio_task: JoinHandle<()> = tokio::spawn(async move {
+                        loop {
+                            match screen_events.recv().await {
+                                Ok(ScreenEvent::ConfigurationChanged(cfg)) => {
+                                    if cfg.configuration == 1
+                                        && let Some(active) = audio_daemon
+                                            .state
+                                            .lock()
+                                            .await
+                                            .active
+                                            .as_ref()
+                                            .and_then(|s| s.screens.get(&audio_stream_id))
+                                        && let Some(bridge) = &active.bridge
+                                    {
+                                        bridge.request_keyframe();
+                                    }
+                                    if let Some(em) = audio_daemon.emitter() {
+                                        let dto = ScreenConfigDto {
+                                            session_id: cfg.session_id,
+                                            screen_id: cfg.screen_id,
+                                            width: cfg.width,
+                                            height: cfg.height,
+                                            real_width: cfg.real_width,
+                                            real_height: cfg.real_height,
+                                            landscape: cfg.landscape,
+                                            app_name: cfg.app_name,
+                                            configuration: cfg.configuration,
+                                        };
+                                        if let Ok(json) = serde_json::to_string(&dto) {
+                                            let _ = HyperClixDaemon::screen_config_changed(
+                                                &em,
+                                                &audio_stream_id,
+                                                &json,
+                                            )
+                                            .await;
+                                        }
+                                        let _ = HyperClixDaemon::screen_audio_changed(
                                             &em,
                                             &audio_stream_id,
-                                            &json,
+                                            audio_screen.focus_muted(),
                                         )
                                         .await;
                                     }
-                                    let _ = HyperClixDaemon::screen_audio_changed(
-                                        &em,
-                                        &audio_stream_id,
-                                        audio_screen.focus_muted(),
-                                    )
-                                    .await;
                                 }
-                            }
-                            Ok(ScreenEvent::AudioFocusChanged(_)) => {
-                                if let Some(em) = audio_daemon.emitter() {
-                                    let _ = HyperClixDaemon::screen_audio_changed(
-                                        &em,
-                                        &audio_stream_id,
-                                        audio_screen.focus_muted(),
-                                    )
-                                    .await;
+                                Ok(ScreenEvent::AudioFocusChanged(_)) => {
+                                    if let Some(em) = audio_daemon.emitter() {
+                                        let _ = HyperClixDaemon::screen_audio_changed(
+                                            &em,
+                                            &audio_stream_id,
+                                            audio_screen.focus_muted(),
+                                        )
+                                        .await;
+                                    }
                                 }
+                                Ok(ScreenEvent::Closed(_))
+                                | Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                                    let d = audio_daemon.clone();
+                                    let id = audio_stream_id.clone();
+                                    tokio::spawn(async move {
+                                        d.release_screen(&id, false).await;
+                                    });
+                                    break;
+                                }
+                                _ => {}
                             }
-                            Ok(ScreenEvent::Closed(_))
-                            | Err(tokio::sync::broadcast::error::RecvError::Closed) => {
-                                let d = audio_daemon.clone();
-                                let id = audio_stream_id.clone();
-                                tokio::spawn(async move {
-                                    d.release_screen(&id, false).await;
-                                });
-                                break;
-                            }
-                            _ => {}
                         }
-                    }
-                });
+                    });
 
-                let watcher_task: JoinHandle<()> = tokio::spawn(async move {
-                    let _ = closed_rx.wait_for(|closed| *closed).await;
-                    watch_daemon.release_screen(&watch_stream_id, true).await;
-                });
+                    let watcher_task: JoinHandle<()> = tokio::spawn(async move {
+                        let _ = closed_rx.wait_for(|closed| *closed).await;
+                        watch_daemon.release_screen(&watch_stream_id, true).await;
+                    });
 
-                st.screens.insert(
-                    stream_id,
-                    ActiveScreen {
-                        screen,
-                        bridge: Some(bridge),
-                        audio_task: audio_task.abort_handle(),
-                        watcher_task: watcher_task.abort_handle(),
-                    },
-                );
-                None
+                    active_session.screens.insert(
+                        stream_id,
+                        ActiveScreen {
+                            screen,
+                            bridge: Some(bridge),
+                            audio_task: audio_task.abort_handle(),
+                            watcher_task: watcher_task.abort_handle(),
+                        },
+                    );
+                    None
+                }
+                _ => Some((bridge, screen)),
             }
         };
         if let Some((bridge, screen)) = stale {
@@ -200,8 +205,8 @@ impl HyperClixDaemon {
         let preview = Arc::new(session.open_camera(opts.clone()).await.map_err(dbus_err)?);
         let feed = preview.feed();
         let hint = match feed.codec {
-            CameraCodec::H264 => "camera.h264",
-            CameraCodec::H265 => "camera.hevc",
+            CameraCodec::H264 => stream_hints::CAMERA_H264,
+            CameraCodec::H265 => stream_hints::CAMERA_HEVC,
         };
         let (reader, writer) = match StdUnixStream::pair() {
             Ok(pair) => pair,
@@ -240,24 +245,26 @@ impl HyperClixDaemon {
 
         let stale = {
             let mut st = self.state.lock().await;
-            if st.session.is_none() || st.session_id != expected_session_id {
-                Some((bridge, preview))
-            } else {
-                let watch_daemon = self.clone();
-                let watch_id = stream_id.clone();
-                let watcher = tokio::spawn(async move {
-                    let _ = closed_rx.wait_for(|closed| *closed).await;
-                    watch_daemon.release_camera(&watch_id, true).await;
-                });
-                st.cameras.insert(
-                    stream_id,
-                    ActiveCamera {
-                        preview,
-                        bridge: Some(bridge),
-                        watcher_task: watcher.abort_handle(),
-                    },
-                );
-                None
+            let session_id = st.session_id;
+            match st.active.as_mut() {
+                Some(active_session) if session_id == expected_session_id => {
+                    let watch_daemon = self.clone();
+                    let watch_id = stream_id.clone();
+                    let watcher = tokio::spawn(async move {
+                        let _ = closed_rx.wait_for(|closed| *closed).await;
+                        watch_daemon.release_camera(&watch_id, true).await;
+                    });
+                    active_session.cameras.insert(
+                        stream_id,
+                        ActiveCamera {
+                            preview,
+                            bridge: Some(bridge),
+                            watcher_task: watcher.abort_handle(),
+                        },
+                    );
+                    None
+                }
+                _ => Some((bridge, preview)),
             }
         };
         if let Some((bridge, preview)) = stale {
@@ -278,8 +285,9 @@ impl HyperClixDaemon {
             .state
             .lock()
             .await
-            .screens
-            .get(stream_id)
+            .active
+            .as_ref()
+            .and_then(|a| a.screens.get(stream_id))
             .map(|a| a.screen.clone())
             .ok_or_else(|| fdo::Error::InvalidArgs("unknown screen stream".into()))?;
         match input {
@@ -337,11 +345,16 @@ impl HyperClixDaemon {
         let (done_tx, done_rx) = tokio::sync::watch::channel(false);
         let active = {
             let mut st = self.state.lock().await;
-            if let Some(active) = st.screens.remove(stream_id) {
-                st.closing_screens.insert(stream_id.to_owned(), done_rx);
+            let Some(active_session) = st.active.as_mut() else {
+                return;
+            };
+            if let Some(active) = active_session.screens.remove(stream_id) {
+                active_session
+                    .closing_screens
+                    .insert(stream_id.to_owned(), done_rx);
                 Some(active)
             } else {
-                let pending = st.closing_screens.get(stream_id).cloned();
+                let pending = active_session.closing_screens.get(stream_id).cloned();
                 drop(st);
                 if let Some(mut pending) = pending {
                     let _ = pending.wait_for(|done| *done).await;
@@ -368,12 +381,20 @@ impl HyperClixDaemon {
                 let _ = screen.close().await;
             }
         );
-        self.state.lock().await.closing_screens.remove(stream_id);
+        if let Some(active_session) = self.state.lock().await.active.as_mut() {
+            active_session.closing_screens.remove(stream_id);
+        }
         done_tx.send_replace(true);
     }
 
     pub(crate) async fn release_camera(&self, stream_id: &str, from_watcher: bool) {
-        let active = self.state.lock().await.cameras.remove(stream_id);
+        let active = self
+            .state
+            .lock()
+            .await
+            .active
+            .as_mut()
+            .and_then(|a| a.cameras.remove(stream_id));
         if let Some(mut active) = active {
             if !from_watcher {
                 active.watcher_task.abort();

@@ -313,19 +313,19 @@ export const api = {
       deviceName,
       wifiIface,
     }),
-  connectBleToP2p: (bleAddress: string, wifiIface: string, deviceName: string) =>
-    invoke<SessionSummary>('connect_ble_to_p2p', { bleAddress, wifiIface, deviceName }),
+  connectBleToP2p: (bleAddress: string, deviceName: string, wifiIface: string) =>
+    invoke<SessionSummary>('connect_ble_to_p2p', { bleAddress, deviceName, wifiIface }),
   connectBleSmart: (
     bleAddress: string,
     localIp: string,
-    wifiIface: string,
     deviceName: string,
+    wifiIface: string,
   ) =>
     invoke<SessionSummary>('connect_ble_smart', {
       bleAddress,
       localIp,
-      wifiIface,
       deviceName,
+      wifiIface,
     }),
   cancelConnect: () => invoke<void>('cancel_connect'),
   upgradeToP2p: (wifiIface: string) => invoke<SessionSummary>('upgrade_to_p2p', { wifiIface }),

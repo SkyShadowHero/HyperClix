@@ -3,7 +3,8 @@ use crate::video_server::VideoServer;
 use anyhow::{Context, Result};
 use futures_util::StreamExt;
 use hyperclix_ipc::{
-    DAEMON_BUS_NAME, DAEMON_INTERFACE, DAEMON_OBJECT_PATH, DaemonClient, SessionSummary, process,
+    DAEMON_BUS_NAME, DAEMON_INTERFACE, DAEMON_OBJECT_PATH, DaemonClient, SessionSummary, actions,
+    events, process, signals,
 };
 use serde::Serialize;
 use std::{sync::Arc, time::Duration};
@@ -44,12 +45,12 @@ pub(crate) async fn ensure_daemon() -> Result<DaemonClient> {
 }
 
 const STRING_SIGNAL_EVENTS: &[(&str, &str)] = &[
-    ("SessionStateChanged", "daemon://session-state"),
-    ("ClipboardContentReceived", "daemon://clipboard-content"),
-    ("ClipboardHistoryUpdated", "daemon://clipboard-history"),
-    ("TransferEvent", "daemon://transfer"),
-    ("RelayEvent", "daemon://relay"),
-    ("ErrorOccurred", "daemon://error"),
+    (signals::SESSION_STATE_CHANGED, events::SESSION_STATE),
+    (signals::CLIPBOARD_CONTENT_RECEIVED, events::CLIPBOARD_CONTENT),
+    (signals::CLIPBOARD_HISTORY_UPDATED, events::CLIPBOARD_HISTORY),
+    (signals::TRANSFER_EVENT, events::TRANSFER),
+    (signals::RELAY_EVENT, events::RELAY),
+    (signals::ERROR_OCCURRED, events::ERROR),
 ];
 
 /// Forward every Session D-Bus signal from `hyperclixd` to the Tauri frontend,
@@ -102,7 +103,7 @@ pub(crate) fn spawn_signal_forwarder(
                             *daemon_slot.lock().await = None;
                             video.close_all().await;
                             if let Ok(json) = serde_json::to_string(&SessionSummary::disconnected()) {
-                                let _ = app.emit("daemon://session-state", json);
+                                let _ = app.emit(events::SESSION_STATE, json);
                             }
                         }
                         Some(Some(_)) => {}
@@ -133,30 +134,30 @@ async fn dispatch_daemon_signal(app: &AppHandle, video: &VideoServer, signal: &z
         return;
     }
     match member {
-        "LogsEmitted" => {
+        signals::LOGS_EMITTED => {
             if let Ok(json) = signal.body().deserialize::<String>()
                 && let Ok(entries) = serde_json::from_str::<Vec<hyperclix_ipc::LogEntryDto>>(&json)
             {
-                let _ = app.emit("log://entries", entries);
+                let _ = app.emit(events::LOG_ENTRIES, entries);
             }
         }
-        "LoginFinished" => {
+        signals::LOGIN_FINISHED => {
             if let Ok((ok, message)) = signal.body().deserialize::<(bool, String)>() {
                 let _ = app.emit(
-                    "daemon://login-finished",
+                    events::LOGIN_FINISHED,
                     LoginFinishedPayload { ok, message },
                 );
             }
         }
-        "ScreenAudioChanged" => {
+        signals::SCREEN_AUDIO_CHANGED => {
             if let Ok((stream_id, focus_muted)) = signal.body().deserialize::<(String, bool)>() {
                 video.set_focus_muted(&stream_id, focus_muted).await;
             }
         }
-        "ScreenConfigChanged" => {
+        signals::SCREEN_CONFIG_CHANGED => {
             if let Ok((stream_id, config_json)) = signal.body().deserialize::<(String, String)>() {
                 let _ = app.emit(
-                    "daemon://screen-config",
+                    events::SCREEN_CONFIG,
                     ScreenConfigEventPayload {
                         stream_id,
                         config_json,
@@ -164,7 +165,7 @@ async fn dispatch_daemon_signal(app: &AppHandle, video: &VideoServer, signal: &z
                 );
             }
         }
-        "UiActionRequested" => {
+        signals::UI_ACTION_REQUESTED => {
             if let Ok(action) = signal.body().deserialize::<String>() {
                 handle_ui_action(app, action).await;
             }
@@ -178,11 +179,11 @@ async fn handle_ui_action(app: &AppHandle, action: String) {
         let _ = main_win.unminimize();
         let _ = main_win.show();
         let _ = main_win.set_focus();
-        let _ = app.emit("daemon://ui-action", action);
+        let _ = app.emit(events::UI_ACTION, action);
         return;
     }
     if let Some(win_cfg) = app.config().app.windows.first() {
-        if action != "show"
+        if action != actions::SHOW
             && let Some(state) = app.try_state::<crate::commands::UiState>()
         {
             *state.pending_ui_action.lock().await = Some(action);

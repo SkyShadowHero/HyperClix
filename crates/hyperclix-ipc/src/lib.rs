@@ -7,7 +7,64 @@ pub mod logging;
 pub mod mac;
 pub mod paths;
 pub mod process;
-pub use client::DaemonClient;
+pub use client::{DAEMON_RPC_CONTRACT, DaemonClient};
+
+/// UI activation actions sent between tray / secondary UI instances / daemon.
+pub mod actions {
+    pub const SHOW: &str = "show";
+    pub const OPEN_DESKTOP: &str = "open_desktop";
+}
+
+/// Media stream format hints passed from `hyperclixd` to `hyperclix-ui` / `hyperclix-media`.
+pub mod stream_hints {
+    pub const DESKTOP_TS: &str = "desktop.ts";
+    pub const CAMERA_H264: &str = "camera.h264";
+    pub const CAMERA_HEVC: &str = "camera.hevc";
+}
+
+/// Session D-Bus signal names emitted by `hyperclixd` on `DAEMON_INTERFACE`.
+pub mod signals {
+    pub const SESSION_STATE_CHANGED: &str = "SessionStateChanged";
+    pub const LOGS_EMITTED: &str = "LogsEmitted";
+    pub const LOGIN_FINISHED: &str = "LoginFinished";
+    pub const CLIPBOARD_CONTENT_RECEIVED: &str = "ClipboardContentReceived";
+    pub const CLIPBOARD_HISTORY_UPDATED: &str = "ClipboardHistoryUpdated";
+    pub const UI_ACTION_REQUESTED: &str = "UiActionRequested";
+    pub const TRANSFER_EVENT: &str = "TransferEvent";
+    pub const RELAY_EVENT: &str = "RelayEvent";
+    pub const SCREEN_AUDIO_CHANGED: &str = "ScreenAudioChanged";
+    pub const SCREEN_CONFIG_CHANGED: &str = "ScreenConfigChanged";
+    pub const ERROR_OCCURRED: &str = "ErrorOccurred";
+
+    pub const ALL: &[&str] = &[
+        SESSION_STATE_CHANGED,
+        LOGS_EMITTED,
+        LOGIN_FINISHED,
+        CLIPBOARD_CONTENT_RECEIVED,
+        CLIPBOARD_HISTORY_UPDATED,
+        UI_ACTION_REQUESTED,
+        TRANSFER_EVENT,
+        RELAY_EVENT,
+        SCREEN_AUDIO_CHANGED,
+        SCREEN_CONFIG_CHANGED,
+        ERROR_OCCURRED,
+    ];
+}
+
+/// Tauri frontend event channel names emitted by `hyperclix-ui`.
+pub mod events {
+    pub const SESSION_STATE: &str = "daemon://session-state";
+    pub const CLIPBOARD_CONTENT: &str = "daemon://clipboard-content";
+    pub const CLIPBOARD_HISTORY: &str = "daemon://clipboard-history";
+    pub const TRANSFER: &str = "daemon://transfer";
+    pub const RELAY: &str = "daemon://relay";
+    pub const ERROR: &str = "daemon://error";
+    pub const LOGIN_FINISHED: &str = "daemon://login-finished";
+    pub const SCREEN_CONFIG: &str = "daemon://screen-config";
+    pub const UI_ACTION: &str = "daemon://ui-action";
+    pub const CONFIG_UPDATED: &str = "config://updated";
+    pub const LOG_ENTRIES: &str = "log://entries";
+}
 
 /// Freedesktop / GTK4 Application ID.
 pub const APP_ID: &str = "xyz.zeroform.HyperClix";

@@ -132,7 +132,7 @@ export function useConnectionActions({
       }
       if (!s) {
         if (opts.bleAddress) {
-          s = await api.connectBleSmart(opts.bleAddress, selectedLanIp, selectedWifi, opts.deviceName);
+          s = await api.connectBleSmart(opts.bleAddress, selectedLanIp, opts.deviceName, selectedWifi);
         } else if (lanErr) {
           throw lanErr;
         } else {
@@ -212,7 +212,7 @@ export function useConnectionActions({
       const cur = configRef.current;
       if (!cur) return;
       await runConnectAction(async () => {
-        const s = await api.connectBleToP2p(address, selectedWifi, cur.device_name);
+        const s = await api.connectBleToP2p(address, cur.device_name, selectedWifi);
         return {
           session: s,
           remember: { name: name || s.peer_name || address, ble_address: address, lan_ip: null, lan_port: null },
