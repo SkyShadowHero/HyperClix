@@ -8,11 +8,12 @@ import { runAction, useLiveStore } from '../store/liveStore';
 export function useAppBootstrap() {
   const { setLanguagePref } = useI18n();
   const config = useAppStore((s) => s.config);
+  const backgroundBlurSupported = useAppStore((s) => s.backgroundBlurSupported);
+  const setBackgroundBlurSupported = useAppStore((s) => s.setBackgroundBlurSupported);
   const activeTab = useAppStore((s) => s.activeTab);
   const sessionConnected = useAppStore((s) => s.session.connected);
   const appsCount = useAppStore((s) => s.apps.length);
   const appsLoading = useAppStore((s) => s.appsLoading);
-
   // Sync theme and language preference
   useEffect(() => {
     if (!config) return;
@@ -24,6 +25,47 @@ export function useAppBootstrap() {
     mq.addEventListener('change', onChange);
     return () => mq.removeEventListener('change', onChange);
   }, [config, setLanguagePref]);
+
+  // Probe Wayland support once so the Settings switch can disable itself instead
+  // of pretending blur is available on X11 / XWayland.
+  useEffect(() => {
+    let cancelled = false;
+    void api
+      .backgroundBlurSupported()
+      .then((supported) => {
+        if (!cancelled) setBackgroundBlurSupported(supported);
+      })
+      .catch((err) => {
+        if (!cancelled) setBackgroundBlurSupported(false);
+        console.error('[ui] background blur support probe failed:', err);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [setBackgroundBlurSupported]);
+
+  // Apply the Wayland background blur switch and the matching translucent shell.
+  const backgroundBlur = config?.background_blur;
+  useEffect(() => {
+    if (backgroundBlur === undefined || backgroundBlurSupported === null) return;
+    if (!backgroundBlurSupported) {
+      document.documentElement.dataset.backgroundBlur = 'false';
+      return;
+    }
+    let cancelled = false;
+    document.documentElement.dataset.backgroundBlur = String(backgroundBlur);
+    void api.setBackgroundBlur(backgroundBlur).catch((err) => {
+      if (cancelled) return;
+      document.documentElement.dataset.backgroundBlur = 'false';
+      if (backgroundBlur) {
+        setBackgroundBlurSupported(false);
+      }
+      console.error('[ui] background blur unavailable:', err);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [backgroundBlur, backgroundBlurSupported, setBackgroundBlurSupported]);
 
   // Bootstrap config + daemon state on mount
   useEffect(() => {

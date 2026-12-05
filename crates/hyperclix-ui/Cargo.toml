@@ -33,6 +33,10 @@ tracing.workspace = true
 ts-rs = { workspace = true, optional = true }
 uuid.workspace = true
 zbus.workspace = true
+gtk.workspace = true
+wayland-client.workspace = true
+wayland-protocols.workspace = true
+wayland-sys.workspace = true
 
 [lints]
 workspace = true

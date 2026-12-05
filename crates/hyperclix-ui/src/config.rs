@@ -29,6 +29,8 @@ pub(crate) struct AppConfig {
     /// `"system"` | `"dark"` | `"light"`
     #[cfg_attr(feature = "ts-export", ts(type = "'system' | 'dark' | 'light'"))]
     pub theme: String,
+    /// Blur the translucent shell behind the sidebar and window chrome (Wayland).
+    pub background_blur: bool,
     #[serde(flatten)]
     pub daemon: DaemonSettings,
     pub device_name: String,
@@ -60,6 +62,7 @@ impl Default for AppConfig {
             eula_accepted: false,
             onboarding_completed: false,
             theme: "system".into(),
+            background_blur: false,
             daemon: DaemonSettings::default(),
             device_name: default_hostname(),
             preferred_wifi_iface: String::new(),

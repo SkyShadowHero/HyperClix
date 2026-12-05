@@ -56,6 +56,7 @@ let connectCancelled = false;
 
 interface AppStore {
   config: AppConfig | null;
+  backgroundBlurSupported: boolean | null;
   debugMode: boolean;
   showWizard: boolean;
   activeTab: NavTab;
@@ -82,6 +83,7 @@ interface AppStore {
   restartingDaemon: boolean;
 
   setConfig: (config: AppConfig | null) => void;
+  setBackgroundBlurSupported: (backgroundBlurSupported: boolean | null) => void;
   setDebugMode: (debugMode: boolean) => void;
   setShowWizard: (showWizard: boolean) => void;
   setActiveTab: (activeTab: NavTab) => void;
@@ -199,6 +201,7 @@ export const useAppStore = create<AppStore>((set, get) => {
 
   return {
     config: null,
+    backgroundBlurSupported: null,
     debugMode: false,
     showWizard: false,
     activeTab: 'dashboard',
@@ -225,6 +228,7 @@ export const useAppStore = create<AppStore>((set, get) => {
     restartingDaemon: false,
 
     setConfig: (config) => set({ config }),
+    setBackgroundBlurSupported: (backgroundBlurSupported) => set({ backgroundBlurSupported }),
     setDebugMode: (debugMode) => set({ debugMode }),
     setShowWizard: (showWizard) => set({ showWizard }),
     setActiveTab: (activeTab) => set({ activeTab }),

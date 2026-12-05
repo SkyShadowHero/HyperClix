@@ -13,6 +13,7 @@ export function SettingsView() {
   const { notify } = useLiveStore.getState();
   const {
     config,
+    backgroundBlurSupported,
     apps,
     receivedDir,
     interfaces,
@@ -24,6 +25,7 @@ export function SettingsView() {
   } = useAppStore(
     useShallow((s) => ({
       config: s.config,
+      backgroundBlurSupported: s.backgroundBlurSupported,
       apps: s.apps,
       receivedDir: s.receivedDir,
       interfaces: s.interfaces,
@@ -60,6 +62,7 @@ export function SettingsView() {
       <div className="p-6 flex-1 overflow-y-auto space-y-3 text-xs">
         <GeneralSettingsSection
           config={config}
+          backgroundBlurSupported={backgroundBlurSupported}
           onSaveConfig={(next) => void saveConfig(next)}
         />
 

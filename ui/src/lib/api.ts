@@ -45,6 +45,9 @@ export const api = {
   takePendingUiAction: () => invoke<string | null>('take_pending_ui_action'),
   getConfig: () => invoke<AppConfig>('get_config'),
   saveConfig: (cfg: AppConfig) => invoke<AppConfig>('save_config', { cfg }),
+  setBackgroundBlur: (enabled: boolean) =>
+    invoke<void>('set_background_blur', { enabled }),
+  backgroundBlurSupported: () => invoke<boolean>('background_blur_supported'),
   resetAppWindowSizes: () => invoke<AppConfig>('reset_app_window_sizes'),
   setAppWindowSize: (pkg: string, width: number | null, height: number | null) =>
     invoke<AppConfig>('set_app_window_size', { package: pkg, width, height }),
