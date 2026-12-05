@@ -169,7 +169,10 @@ impl HyperClixDaemon {
         if !enabled {
             let (clip, bridge) = {
                 let mut st = self.state.lock().await;
-                (st.clipboard.take(), st.clipboard_bridge.take())
+                match st.active.as_mut() {
+                    Some(active) => (active.clipboard.take(), active.clipboard_bridge.take()),
+                    None => (None, None),
+                }
             };
             if let Some(bridge) = bridge {
                 bridge.stop().await;
@@ -182,10 +185,14 @@ impl HyperClixDaemon {
         }
         let (session, expected_session_id) = {
             let st = self.state.lock().await;
-            if st.clipboard.is_some() {
+            let active = st
+                .active
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("not connected to phone"))?;
+            if active.clipboard.is_some() {
                 return Ok(());
             }
-            let session = st
+            let session = active
                 .session
                 .clone()
                 .ok_or_else(|| anyhow::anyhow!("not connected to phone"))?;
@@ -196,16 +203,17 @@ impl HyperClixDaemon {
         let native = ClipboardBridge::prepare_native(self).await;
         let stale = {
             let mut st = self.state.lock().await;
-            if st.session.is_none()
-                || st.session_id != expected_session_id
-                || st.clipboard.is_some()
-            {
-                Some((clip, native))
-            } else {
-                let bridge = ClipboardBridge::spawn(clip.clone(), native, self.clone(), cache);
-                st.clipboard = Some(clip);
-                st.clipboard_bridge = Some(bridge);
-                None
+            let session_id = st.session_id;
+            match st.active.as_mut() {
+                Some(active)
+                    if session_id == expected_session_id && active.clipboard.is_none() =>
+                {
+                    let bridge = ClipboardBridge::spawn(clip.clone(), native, self.clone(), cache);
+                    active.clipboard = Some(clip);
+                    active.clipboard_bridge = Some(bridge);
+                    None
+                }
+                _ => Some((clip, native)),
             }
         };
         if let Some((clip, native)) = stale {
@@ -223,7 +231,10 @@ impl HyperClixDaemon {
         if !enabled {
             let (relay, task) = {
                 let mut st = self.state.lock().await;
-                (st.relay.take(), st.relay_task.take())
+                match st.active.as_mut() {
+                    Some(active) => (active.relay.take(), active.relay_task.take()),
+                    None => (None, None),
+                }
             };
             if let Some((t, _)) = task {
                 t.abort();
@@ -236,10 +247,14 @@ impl HyperClixDaemon {
         }
         let (session, expected_session_id) = {
             let st = self.state.lock().await;
-            if st.relay.is_some() {
+            let active = st
+                .active
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("not connected to phone"))?;
+            if active.relay.is_some() {
                 return Ok(());
             }
-            let session = st
+            let session = active
                 .session
                 .clone()
                 .ok_or_else(|| anyhow::anyhow!("not connected to phone"))?;
@@ -250,63 +265,67 @@ impl HyperClixDaemon {
         let daemon = self.clone();
         let stale = {
             let mut st = self.state.lock().await;
-            if st.session.is_none() || st.session_id != expected_session_id || st.relay.is_some() {
-                Some(monitor)
-            } else {
-                let relay_tag = Arc::new(());
-                let task_tag = relay_tag.clone();
-                let task = tokio::spawn(async move {
-                    loop {
-                        let ev = match rx.recv().await {
-                            Ok(ev) => ev,
-                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                            Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                        };
-                        let closed = matches!(ev, RelayEvent::Closed(_));
-                        let dto = match ev {
-                            RelayEvent::AppChanged(app) => RelayEventDto::AppChanged { app },
-                            RelayEvent::Content(content) => RelayEventDto::Content { content },
-                            RelayEvent::MirrorRequested { session_id } => {
-                                RelayEventDto::MirrorRequested { session_id }
+            let session_id = st.session_id;
+            match st.active.as_mut() {
+                Some(active) if session_id == expected_session_id && active.relay.is_none() => {
+                    let relay_tag = Arc::new(());
+                    let task_tag = relay_tag.clone();
+                    let task = tokio::spawn(async move {
+                        loop {
+                            let ev = match rx.recv().await {
+                                Ok(ev) => ev,
+                                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                                    continue;
+                                }
+                                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                            };
+                            let closed = matches!(ev, RelayEvent::Closed(_));
+                            let dto = match ev {
+                                RelayEvent::AppChanged(app) => RelayEventDto::AppChanged { app },
+                                RelayEvent::Content(content) => RelayEventDto::Content { content },
+                                RelayEvent::MirrorRequested { session_id } => {
+                                    RelayEventDto::MirrorRequested { session_id }
+                                }
+                                RelayEvent::AttachRequested { session_id } => {
+                                    RelayEventDto::AttachRequested { session_id }
+                                }
+                                RelayEvent::Closed(reason) => RelayEventDto::Closed { reason },
+                                RelayEvent::Error(error) => RelayEventDto::Error { error },
+                            };
+                            if let Ok(json) = serde_json::to_string(&dto)
+                                && let Some(em) = daemon.emitter()
+                            {
+                                let _ = HyperClixDaemon::relay_event(&em, &json).await;
                             }
-                            RelayEvent::AttachRequested { session_id } => {
-                                RelayEventDto::AttachRequested { session_id }
+                            if closed {
+                                break;
                             }
-                            RelayEvent::Closed(reason) => RelayEventDto::Closed { reason },
-                            RelayEvent::Error(error) => RelayEventDto::Error { error },
+                        }
+                        let cleared = {
+                            let mut st = daemon.state.lock().await;
+                            st.active.as_mut().and_then(|active| {
+                                active
+                                    .relay_task
+                                    .as_ref()
+                                    .is_some_and(|(_, tag)| Arc::ptr_eq(tag, &task_tag))
+                                    .then(|| {
+                                        active.relay_task = None;
+                                        active.relay.take()
+                                    })
+                            })
                         };
-                        if let Ok(json) = serde_json::to_string(&dto)
-                            && let Some(em) = daemon.emitter()
-                        {
-                            let _ = HyperClixDaemon::relay_event(&em, &json).await;
+                        if let Some(relay) = cleared {
+                            if let Some(relay) = relay {
+                                relay.close().await;
+                            }
+                            daemon.emit_session_state().await;
                         }
-                        if closed {
-                            break;
-                        }
-                    }
-                    let cleared = {
-                        let mut st = daemon.state.lock().await;
-                        if st
-                            .relay_task
-                            .as_ref()
-                            .is_some_and(|(_, tag)| Arc::ptr_eq(tag, &task_tag))
-                        {
-                            st.relay_task = None;
-                            Some(st.relay.take())
-                        } else {
-                            None
-                        }
-                    };
-                    if let Some(relay) = cleared {
-                        if let Some(relay) = relay {
-                            relay.close().await;
-                        }
-                        daemon.emit_session_state().await;
-                    }
-                });
-                st.relay = Some(monitor);
-                st.relay_task = Some((task.abort_handle(), relay_tag));
-                None
+                    });
+                    active.relay = Some(monitor);
+                    active.relay_task = Some((task.abort_handle(), relay_tag));
+                    None
+                }
+                _ => Some(monitor),
             }
         };
         if let Some(monitor) = stale {

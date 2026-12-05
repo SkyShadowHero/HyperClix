@@ -8,7 +8,7 @@ use crate::{
     logging,
     systemd::{self, AutostartStatus},
 };
-use hyperclix_ipc::LogEntryDto;
+use hyperclix_ipc::{LogEntryDto, events};
 use tauri::{AppHandle, Emitter, State};
 
 const RELEASES_API_URL: &str = "https://api.github.com/repos/ZeroFormStudio/HyperClix/releases/latest";
@@ -56,7 +56,7 @@ pub(crate) async fn reset_app_window_sizes(
     config::save_config(&cfg).map_err(err_str)?;
     let updated = cfg.clone();
     drop(cfg);
-    let _ = app.emit("config://updated", &updated);
+    let _ = app.emit(events::CONFIG_UPDATED, &updated);
     Ok(updated)
 }
 
@@ -84,7 +84,7 @@ pub(crate) async fn set_app_window_size(
     config::save_config(&cfg).map_err(err_str)?;
     let updated = cfg.clone();
     drop(cfg);
-    let _ = app.emit("config://updated", &updated);
+    let _ = app.emit(events::CONFIG_UPDATED, &updated);
     Ok(updated)
 }
 
@@ -190,8 +190,8 @@ pub(crate) async fn save_config(
     state: State<'_, UiState>,
     mut cfg: AppConfig,
 ) -> Result<AppConfig, String> {
-    cfg.received_dir = cfg.received_dir.trim().to_owned();
-    cfg.language = cfg.language.trim().to_owned();
+    cfg.daemon.received_dir = cfg.daemon.received_dir.trim().to_owned();
+    cfg.daemon.language = cfg.daemon.language.trim().to_owned();
     let prev_settings = state.config.lock().await.daemon_settings();
     let next_settings = cfg.daemon_settings();
 
@@ -203,10 +203,10 @@ pub(crate) async fn save_config(
                 .apply_settings(&next_settings)
                 .await
                 .map_err(err_str)?;
-        } else if !cfg.received_dir.is_empty() {
+        } else if !cfg.daemon.received_dir.is_empty() {
             // Daemon offline fallback: validate the configured directory locally before saving.
-            let dir =
-                hyperclix_ipc::paths::expand_user_path(&cfg.received_dir).map_err(err_str)?;
+            let dir = hyperclix_ipc::paths::expand_user_path(&cfg.daemon.received_dir)
+                .map_err(err_str)?;
             tokio::fs::create_dir_all(&dir).await.map_err(err_str)?;
             if !tokio::fs::metadata(&dir).await.map_err(err_str)?.is_dir() {
                 return Err("specified path is not a directory".into());
@@ -234,7 +234,7 @@ pub(crate) async fn save_config(
         *guard = cfg.clone();
     }
 
-    let _ = app.emit("config://updated", &cfg);
+    let _ = app.emit(events::CONFIG_UPDATED, &cfg);
     Ok(cfg)
 }
 

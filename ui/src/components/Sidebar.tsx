@@ -16,7 +16,12 @@ import {
   Trash2,
   Zap,
 } from 'lucide-react';
-import type { AccountSummary, RelayStateDto, SessionSummary } from '../lib/api';
+import {
+  formatLinkBadge,
+  type AccountSummary,
+  type RelayStateDto,
+  type SessionSummary,
+} from '../lib/api';
 import { useI18n } from '../lib/i18n';
 
 export type NavTab =
@@ -92,14 +97,7 @@ export function Sidebar({
         ? t('sidebar.relayOffice')
         : null);
 
-  const linkBadge =
-    session.link_kind === 'Direct'
-      ? 'P2P'
-      : session.link_kind === 'Lan'
-        ? 'LAN'
-        : session.link_kind === 'Ble'
-          ? 'BLE'
-          : '';
+  const linkBadge = formatLinkBadge(session.link_kind);
 
   return (
     <aside className="ln-sidebar w-[184px] shrink-0 flex flex-col px-2.5 py-2.5 relative">

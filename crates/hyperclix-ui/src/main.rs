@@ -13,7 +13,7 @@ mod video_server;
 mod viewer;
 
 use commands::UiState;
-use hyperclix_ipc::{DaemonClient, process};
+use hyperclix_ipc::{DaemonClient, actions, events, process};
 use std::sync::{Arc, atomic::AtomicBool};
 use tauri::{Emitter, Manager};
 use tokio::sync::Mutex;
@@ -28,7 +28,7 @@ fn main() {
     let requested_action = parse_action_arg();
     let Some(_instance_lock) = process::try_acquire_ui_lock() else {
         // Another HyperClix UI window is already open: signal it via hyperclixd and exit fast.
-        let action = requested_action.unwrap_or_else(|| "show".into());
+        let action = requested_action.unwrap_or_else(|| actions::SHOW.into());
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build();
@@ -54,7 +54,7 @@ fn main() {
             logging::attach_app(handle.clone());
             let daemon_cell = daemon_slot.clone();
             let startup_cfg = initial_config.clone();
-            let startup_action = requested_action.filter(|a| a != "show");
+            let startup_action = requested_action.filter(|a| a != actions::SHOW);
 
             let video = tauri::async_runtime::block_on(video_server::VideoServer::start(
                 daemon_cell.clone(),
@@ -79,7 +79,7 @@ fn main() {
                     }
                     Err(err) => {
                         tracing::error!("[ui] failed to connect hyperclixd: {err}");
-                        let _ = handle.emit("daemon://error", err);
+                        let _ = handle.emit(events::ERROR, err);
                     }
                 }
             });

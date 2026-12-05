@@ -11,6 +11,7 @@ use std::{
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub(crate) struct LastDeviceConfig {
     pub name: String,
     pub ble_address: Option<String>,
@@ -20,24 +21,21 @@ pub(crate) struct LastDeviceConfig {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(default)]
 pub(crate) struct AppConfig {
     pub eula_accepted: bool,
     pub onboarding_completed: bool,
     /// `"system"` | `"dark"` | `"light"`
+    #[cfg_attr(feature = "ts-export", ts(type = "'system' | 'dark' | 'light'"))]
     pub theme: String,
     /// Blur the translucent shell behind the sidebar and window chrome (Wayland).
     pub background_blur: bool,
-    /// `"auto"` or locale code matching `ui/src/locales/<code>.json` (e.g. `"zh-CN"`, `"en-US"`).
-    pub language: String,
+    #[serde(flatten)]
+    pub daemon: DaemonSettings,
     pub device_name: String,
     pub preferred_wifi_iface: String,
     pub preferred_lan_ip: String,
-    pub received_dir: String,
-    /// Save incoming files flat in `received_dir` (auto-numbering duplicates) instead of creating a subfolder per transfer.
-    pub received_flat: bool,
-    /// Show a Freedesktop desktop notification when incoming files finish transferring.
-    pub notify_on_receive: bool,
     pub auto_enable_clipboard: bool,
     pub auto_enable_relay: bool,
     pub auto_open_phone_mirror: bool,
@@ -54,6 +52,7 @@ pub(crate) struct AppConfig {
     /// Last successfully connected phone for one-click reconnect (cleared automatically if reconnect fails).
     pub last_device: Option<LastDeviceConfig>,
     /// Last user-resized canvas dimensions per Android package (`package -> (width, height)`).
+    #[cfg_attr(feature = "ts-export", ts(type = "Record<string, [number, number]>"))]
     pub app_window_sizes: BTreeMap<String, (u32, u32)>,
 }
 
@@ -64,13 +63,10 @@ impl Default for AppConfig {
             onboarding_completed: false,
             theme: "system".into(),
             background_blur: false,
-            language: "auto".into(),
+            daemon: DaemonSettings::default(),
             device_name: default_hostname(),
             preferred_wifi_iface: String::new(),
             preferred_lan_ip: String::new(),
-            received_dir: String::new(),
-            received_flat: true,
-            notify_on_receive: true,
             auto_enable_clipboard: true,
             auto_enable_relay: true,
             auto_open_phone_mirror: true,
@@ -90,10 +86,9 @@ impl Default for AppConfig {
 impl AppConfig {
     pub(crate) fn daemon_settings(&self) -> DaemonSettings {
         DaemonSettings {
-            received_dir: self.received_dir.trim().to_owned(),
-            received_flat: self.received_flat,
-            notify_on_receive: self.notify_on_receive,
-            language: self.language.trim().to_owned(),
+            received_dir: self.daemon.received_dir.trim().to_owned(),
+            language: self.daemon.language.trim().to_owned(),
+            ..self.daemon
         }
     }
 }
@@ -175,5 +170,40 @@ mod tests {
         let loaded = load_config_from(&path);
         assert_eq!(loaded, cfg);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn flattened_daemon_settings_stays_compatible_with_legacy_flat_json() {
+        let legacy = r#"{
+            "theme": "dark",
+            "language": "  zh-CN  ",
+            "received_dir": "  ~/Downloads/Phone  ",
+            "received_flat": false,
+            "notify_on_receive": false
+        }"#;
+        let cfg: AppConfig = serde_json::from_str(legacy).unwrap();
+        assert_eq!(cfg.theme, "dark");
+        assert_eq!(cfg.daemon.language, "  zh-CN  ");
+        assert_eq!(cfg.daemon.received_dir, "  ~/Downloads/Phone  ");
+        assert!(!cfg.daemon.received_flat);
+        assert!(!cfg.daemon.notify_on_receive);
+        assert_eq!(
+            cfg.daemon_settings(),
+            DaemonSettings {
+                received_dir: "~/Downloads/Phone".into(),
+                received_flat: false,
+                notify_on_receive: false,
+                language: "zh-CN".into(),
+            }
+        );
+
+        let partial: AppConfig = serde_json::from_str(r#"{"theme":"light"}"#).unwrap();
+        assert_eq!(partial.daemon, DaemonSettings::default());
+
+        let serialized: serde_json::Value = serde_json::to_value(&cfg).unwrap();
+        assert!(serialized.get("daemon").is_none());
+        assert_eq!(serialized["language"], "  zh-CN  ");
+        assert_eq!(serialized["received_flat"], false);
+        assert_eq!(serialized["notify_on_receive"], false);
     }
 }

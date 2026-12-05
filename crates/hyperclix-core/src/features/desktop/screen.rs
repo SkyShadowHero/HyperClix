@@ -135,7 +135,7 @@ impl Screen {
         };
         let registration = ScreenRegistration::acquire(registry.clone(), key)?;
         let channel = session.open_cast().await?;
-        let mut incoming = channel.subscribe();
+        let incoming = channel.subscribe();
         let requested_package = package.clone();
         let initial = ScreenConfiguration {
             phone_ip: channel.peer_ip(),
@@ -171,155 +171,19 @@ impl Screen {
             }),
         };
         let stop = screen.inner.stop.clone();
-        tokio::spawn(async move {
-            let mut decoder = FrameDecoder::default();
-            let mut assigned = (!attach && requested_package.is_none()).then_some(0);
-            loop {
-                tokio::select! {
-                    _ = stop.notified() => break,
-                    message = incoming.recv() => {
-                        let bytes = match message {
-                            Ok(ChannelEvent::Data(bytes)) => bytes,
-                            Ok(ChannelEvent::Closed(reason)) => {
-                                tracing::info!("[screen={assigned:?} cast={}] CAST channel closed", channel.id());
-                                let _ = events.send(ScreenEvent::Closed(reason)); break;
-                            }
-                            Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                                tracing::warn!(
-                                    "[screen={assigned:?} cast={}] CAST channel lagged by {skipped} events; continuing",
-                                    channel.id()
-                                );
-                                continue;
-                            }
-                            Err(broadcast::error::RecvError::Closed) => {
-                                let _ = events.send(ScreenEvent::Error("channel closed".into()));
-                                break;
-                            }
-                        };
-                        let frames = match decoder.feed(&bytes) {
-                            Ok(frames) => frames,
-                            Err(error) => { let _ = events.send(ScreenEvent::Error(format!("screen frame error: {error:#}"))); break; }
-                        };
-                        for frame in frames {
-                            if frame.message_type != TYPE_SCREEN {
-                                match audio::receive(
-                                    frame.message_type, &frame.payload, assigned,
-                                    requested_package.as_deref(), &audio_registry, &audio_focus,
-                                ) {
-                                    Ok(Some(event)) => { let _ = events.send(event); continue; }
-                                    Ok(None) => {}
-                                    Err(error) => {
-                                        let _ = events.send(ScreenEvent::Error(format!("audio/focus frame error: {error:#}")));
-                                        continue;
-                                    }
-                                }
-                                if frame.message_type != 6 || !frame.payload.is_empty() {
-                                    let preview_len = frame.payload.len().min(64);
-                                    let hex: String = frame.payload[..preview_len]
-                                        .iter()
-                                        .map(|b| format!("{b:02x}"))
-                                        .collect();
-                                    tracing::debug!(
-                                        "[screen={assigned:?} cast={}] unhandled CAST frame type={} bytes={} hex={hex}",
-                                        channel.id(),
-                                        frame.message_type,
-                                        frame.payload.len()
-                                    );
-                                }
-                                let _ = events.send(ScreenEvent::Message { message_type: frame.message_type, payload: frame.payload });
-                                continue;
-                            }
-                            let update = match ScreenUpdate::decode(frame.payload.as_slice()) {
-                                Ok(update) => update,
-                                Err(error) => {
-                                    let _ = events.send(ScreenEvent::Error(format!("screen configuration error: {error:#}")));
-                                    continue;
-                                }
-                            };
-                            if update.update_flag() != 0 { continue; }
-                            let screen_id = update.screen_id();
-                            let kind = update.configuration();
-                            let update_port = update.port() as u16;
-                            let update_package = update.package();
-                            if let Some(id) = assigned {
-                                if id != screen_id { continue; }
-                            } else if attach {
-                                if kind == 0 && screen_id != 0 && update_port != 0 {
-                                    assigned = Some(screen_id);
-                                    tracing::info!(
-                                        "[screen={screen_id} cast={}] attached to phone-created screen package={:?}",
-                                        channel.id(),
-                                        update_package
-                                    );
-                                } else {
-                                    continue;
-                                }
-                            } else {
-                                let package_matches = requested_package.as_deref() == Some(update_package);
-                                if kind == 0 && screen_id != 0 && update_port != 0 && package_matches {
-                                    assigned = Some(screen_id);
-                                    tracing::info!("[screen={screen_id} cast={}] phone assigned App screen", channel.id());
-                                } else if !(kind == 7 && (update_package.is_empty() || package_matches)
-                                    || kind == 3 && package_matches)
-                                {
-                                    tracing::info!(
-                                        "[screen=pending cast={}] ignoring ScreenUpdate while waiting for {:?}: screen_id={} configuration={} port={} package={:?}",
-                                        channel.id(),
-                                        requested_package,
-                                        screen_id,
-                                        kind,
-                                        update_port,
-                                        update_package,
-                                    );
-                                    continue;
-                                }
-                            }
-                            let mut config = config_tx.borrow().clone();
-                            if let Some(id) = assigned { config.screen_id = id; }
-                            config.configuration = kind;
-                            config.support_max = update.support_max();
-                            if kind == 0 || update.supports_volume.is_some() {
-                                config.supports_volume = update.supports_volume();
-                            }
-                            let has_volume = update.volume.is_some();
-                            if has_volume {
-                                config.volume_value = update.volume();
-                            }
-                            if update.session_id() != 0 { config.session_id = update.session_id(); }
-                            if update_port != 0 { config.port = update_port; }
-                            if update.width() != 0 { config.width = update.width(); }
-                            if update.height() != 0 { config.height = update.height(); }
-                            if update.real_width() != 0 { config.real_width = update.real_width(); }
-                            if update.real_height() != 0 { config.real_height = update.real_height(); }
-                            config.landscape = update.landscape();
-                            if let Some(name) = update.app_name.filter(|s| !s.is_empty()) {
-                                config.app_name = name;
-                            }
-                            tracing::info!(
-                                "[screen={screen_id} cast={}] configuration={}{} session={} port={} size={}x{} real={}x{} support_max={} supports_volume={} has_volume={} volume={}",
-                                channel.id(), config.configuration,
-                                if config.configuration == 3 { " ON_HIDE" } else { "" },
-                                config.session_id, config.port, config.width, config.height,
-                                config.real_width, config.real_height, config.support_max,
-                                config.supports_volume, has_volume, config.volume_value
-                            );
-                            if config.configuration == 1 {
-                                let ack = screen_ack(config.session_id, screen_id);
-                                if let Err(error) = channel.send(&ack).await {
-                                    let _ = events.send(ScreenEvent::Error(format!("screen size ACK failed: {error:#}")));
-                                }
-                            }
-                            config_tx.send_replace(config.clone());
-                            if config.configuration == 3 {
-                                let _ = events.send(ScreenEvent::Closed("phone ended screen".into()));
-                            } else {
-                                let _ = events.send(ScreenEvent::ConfigurationChanged(config));
-                            }
-                        }
-                    }
-                }
-            }
-        });
+        tokio::spawn(run_screen_reader(
+            ScreenReaderCtx {
+                channel,
+                incoming,
+                stop,
+                attach,
+                requested_package,
+                audio_registry,
+                audio_focus,
+                config_tx,
+                events,
+            },
+        ));
         if attach {
             tracing::info!(
                 "[screen=pending cast={}] attach: waiting for the phone to create the screen",
@@ -565,6 +429,231 @@ impl Session {
     }
     pub async fn open_app(&self, package: &str, options: AppOptions) -> Result<Screen> {
         Screen::open_app(self, package, options).await
+    }
+}
+
+struct ScreenReaderCtx {
+    channel: Channel,
+    incoming: broadcast::Receiver<ChannelEvent>,
+    stop: Arc<Notify>,
+    attach: bool,
+    requested_package: Option<String>,
+    audio_registry: Arc<ScreenRegistry>,
+    audio_focus: Arc<Mutex<Option<audio::AudioFocus>>>,
+    config_tx: watch::Sender<ScreenConfiguration>,
+    events: broadcast::Sender<ScreenEvent>,
+}
+
+async fn run_screen_reader(mut ctx: ScreenReaderCtx) {
+    let mut decoder = FrameDecoder::default();
+    let mut assigned = (!ctx.attach && ctx.requested_package.is_none()).then_some(0);
+    loop {
+        let bytes = tokio::select! {
+            _ = ctx.stop.notified() => break,
+            message = ctx.incoming.recv() => match message {
+                Ok(ChannelEvent::Data(bytes)) => bytes,
+                Ok(ChannelEvent::Closed(reason)) => {
+                    tracing::info!("[screen={assigned:?} cast={}] CAST channel closed", ctx.channel.id());
+                    let _ = ctx.events.send(ScreenEvent::Closed(reason));
+                    break;
+                }
+                Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                    tracing::warn!(
+                        "[screen={assigned:?} cast={}] CAST channel lagged by {skipped} events; continuing",
+                        ctx.channel.id()
+                    );
+                    continue;
+                }
+                Err(broadcast::error::RecvError::Closed) => {
+                    let _ = ctx.events.send(ScreenEvent::Error("channel closed".into()));
+                    break;
+                }
+            },
+        };
+        let frames = match decoder.feed(&bytes) {
+            Ok(frames) => frames,
+            Err(error) => {
+                let _ = ctx
+                    .events
+                    .send(ScreenEvent::Error(format!("screen frame error: {error:#}")));
+                break;
+            }
+        };
+        for frame in frames {
+            if frame.message_type != TYPE_SCREEN {
+                handle_non_screen_frame(&ctx, assigned, frame.message_type, frame.payload);
+                continue;
+            }
+            handle_screen_update(&ctx, &mut assigned, &frame.payload).await;
+        }
+    }
+}
+
+fn handle_non_screen_frame(
+    ctx: &ScreenReaderCtx,
+    assigned: Option<u32>,
+    message_type: u8,
+    payload: Vec<u8>,
+) {
+    match audio::receive(
+        message_type,
+        &payload,
+        assigned,
+        ctx.requested_package.as_deref(),
+        &ctx.audio_registry,
+        &ctx.audio_focus,
+    ) {
+        Ok(Some(event)) => {
+            let _ = ctx.events.send(event);
+            return;
+        }
+        Ok(None) => {}
+        Err(error) => {
+            let _ = ctx
+                .events
+                .send(ScreenEvent::Error(format!("audio/focus frame error: {error:#}")));
+            return;
+        }
+    }
+    if message_type != 6 || !payload.is_empty() {
+        let preview_len = payload.len().min(64);
+        let hex: String = payload[..preview_len]
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        tracing::debug!(
+            "[screen={assigned:?} cast={}] unhandled CAST frame type={message_type} bytes={} hex={hex}",
+            ctx.channel.id(),
+            payload.len()
+        );
+    }
+    let _ = ctx
+        .events
+        .send(ScreenEvent::Message { message_type, payload });
+}
+
+async fn handle_screen_update(ctx: &ScreenReaderCtx, assigned: &mut Option<u32>, payload: &[u8]) {
+    let update = match ScreenUpdate::decode(payload) {
+        Ok(update) => update,
+        Err(error) => {
+            let _ = ctx.events.send(ScreenEvent::Error(format!(
+                "screen configuration error: {error:#}"
+            )));
+            return;
+        }
+    };
+    if update.update_flag() != 0 {
+        return;
+    }
+    let screen_id = update.screen_id();
+    let kind = update.configuration();
+    let update_port = update.port() as u16;
+    let update_package = update.package();
+    if let Some(id) = *assigned {
+        if id != screen_id {
+            return;
+        }
+    } else if ctx.attach {
+        if kind == 0 && screen_id != 0 && update_port != 0 {
+            *assigned = Some(screen_id);
+            tracing::info!(
+                "[screen={screen_id} cast={}] attached to phone-created screen package={:?}",
+                ctx.channel.id(),
+                update_package
+            );
+        } else {
+            return;
+        }
+    } else {
+        let package_matches = ctx.requested_package.as_deref() == Some(update_package);
+        if kind == 0 && screen_id != 0 && update_port != 0 && package_matches {
+            *assigned = Some(screen_id);
+            tracing::info!(
+                "[screen={screen_id} cast={}] phone assigned App screen",
+                ctx.channel.id()
+            );
+        } else if !(kind == 7 && (update_package.is_empty() || package_matches)
+            || kind == 3 && package_matches)
+        {
+            tracing::info!(
+                "[screen=pending cast={}] ignoring ScreenUpdate while waiting for {:?}: screen_id={} configuration={} port={} package={:?}",
+                ctx.channel.id(),
+                ctx.requested_package,
+                screen_id,
+                kind,
+                update_port,
+                update_package,
+            );
+            return;
+        }
+    }
+
+    let mut config = ctx.config_tx.borrow().clone();
+    if let Some(id) = *assigned {
+        config.screen_id = id;
+    }
+    config.configuration = kind;
+    config.support_max = update.support_max();
+    if kind == 0 || update.supports_volume.is_some() {
+        config.supports_volume = update.supports_volume();
+    }
+    let has_volume = update.volume.is_some();
+    if has_volume {
+        config.volume_value = update.volume();
+    }
+    if update.session_id() != 0 {
+        config.session_id = update.session_id();
+    }
+    if update_port != 0 {
+        config.port = update_port;
+    }
+    if update.width() != 0 {
+        config.width = update.width();
+    }
+    if update.height() != 0 {
+        config.height = update.height();
+    }
+    if update.real_width() != 0 {
+        config.real_width = update.real_width();
+    }
+    if update.real_height() != 0 {
+        config.real_height = update.real_height();
+    }
+    config.landscape = update.landscape();
+    if let Some(name) = update.app_name.filter(|s| !s.is_empty()) {
+        config.app_name = name;
+    }
+    tracing::info!(
+        "[screen={screen_id} cast={}] configuration={}{} session={} port={} size={}x{} real={}x{} support_max={} supports_volume={} has_volume={} volume={}",
+        ctx.channel.id(),
+        config.configuration,
+        if config.configuration == 3 { " ON_HIDE" } else { "" },
+        config.session_id,
+        config.port,
+        config.width,
+        config.height,
+        config.real_width,
+        config.real_height,
+        config.support_max,
+        config.supports_volume,
+        has_volume,
+        config.volume_value
+    );
+    if config.configuration == 1 {
+        let ack = screen_ack(config.session_id, screen_id);
+        if let Err(error) = ctx.channel.send(&ack).await {
+            let _ = ctx
+                .events
+                .send(ScreenEvent::Error(format!("screen size ACK failed: {error:#}")));
+        }
+    }
+    ctx.config_tx.send_replace(config.clone());
+    if config.configuration == 3 {
+        let _ = ctx
+            .events
+            .send(ScreenEvent::Closed("phone ended screen".into()));
+    } else {
+        let _ = ctx.events.send(ScreenEvent::ConfigurationChanged(config));
     }
 }
 

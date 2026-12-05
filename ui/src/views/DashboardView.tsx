@@ -1,10 +1,11 @@
 import { useState } from 'react';
 import { X } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
 import { formatLinkKind } from '../lib/api';
 import { mergeDiscoveredDevices } from '../lib/deviceDiscovery';
 import { useI18n } from '../lib/i18n';
 import { WindowControls } from '../components/WindowControls';
-import { useAppContext } from '../context/AppContext';
+import { useAppStore } from '../store/appStore';
 import { ConnectionSetupCards } from './dashboard/ConnectionSetupCards';
 import { NearbyDiscoveryCard } from './dashboard/NearbyDiscoveryCard';
 import { ConnectedSessionCard } from './dashboard/ConnectedSessionCard';
@@ -22,8 +23,6 @@ export function DashboardView() {
     wifiInterfaces,
     selectedWifi,
     selectedLanIp,
-    handleSelectWifi,
-    handleSelectLanIp,
     bleDevices,
     lanDevices,
     scanning,
@@ -31,23 +30,45 @@ export function DashboardView() {
     receivedDir,
     relayState,
     clipboardHistory,
-    handleScan,
-    handleConnectDevice,
-    handleConnectBleP2p,
-    handleConnectBleLan,
-    handleConnectLan,
-    handleCancelConnect,
-    handleReconnectLast,
-    handleForgetLastDevice,
-    handleUpgradeP2p,
-    handleDisconnect,
-    handleOpenDesktop,
-    handleOpenRelay,
-    handleToggleClipboard,
-    handleSendFiles,
-    handleOpenReceivedDir,
+  } = useAppStore(
+    useShallow((s) => ({
+      config: s.config,
+      debugMode: s.debugMode,
+      activeAccount: s.activeAccount,
+      session: s.session,
+      interfaces: s.interfaces,
+      wifiInterfaces: s.wifiInterfaces,
+      selectedWifi: s.selectedWifi,
+      selectedLanIp: s.selectedLanIp,
+      bleDevices: s.bleDevices,
+      lanDevices: s.lanDevices,
+      scanning: s.scanning,
+      connecting: s.connecting,
+      receivedDir: s.receivedDir,
+      relayState: s.relayState,
+      clipboardHistory: s.clipboardHistory,
+    })),
+  );
+  const {
+    selectWifi,
+    selectLanIp,
+    scan,
+    connectDevice,
+    connectBleP2p,
+    connectBleLan,
+    connectLan,
+    cancelConnect,
+    reconnectLast,
+    forgetLastDevice,
+    upgradeP2p,
+    disconnect,
+    openDesktop,
+    openRelay,
+    toggleClipboard,
+    sendFiles,
+    openReceivedDir,
     setQrModalOpen,
-  } = useAppContext();
+  } = useAppStore.getState();
 
   if (!config) return null;
 
@@ -109,13 +130,13 @@ export function DashboardView() {
             selectedWifi={selectedWifi}
             selectedLanIp={selectedLanIp}
             connecting={connecting}
-            onSelectWifi={handleSelectWifi}
-            onSelectLanIp={handleSelectLanIp}
-            onConnectBleP2p={(address, name) => void handleConnectBleP2p(address, name)}
-            onConnectBleLan={(address, name) => void handleConnectBleLan(address, name)}
-            onConnectLan={(ip, port, name, localIp) => void handleConnectLan(ip, port, name, localIp)}
-            onReconnectLast={() => void handleReconnectLast()}
-            onForgetLastDevice={handleForgetLastDevice}
+            onSelectWifi={selectWifi}
+            onSelectLanIp={selectLanIp}
+            onConnectBleP2p={(address, name) => void connectBleP2p(address, name)}
+            onConnectBleLan={(address, name) => void connectBleLan(address, name)}
+            onConnectLan={(ip, port, name, localIp) => void connectLan(ip, port, name, localIp)}
+            onReconnectLast={() => void reconnectLast()}
+            onForgetLastDevice={forgetLastDevice}
             onOpenQrLogin={() => setQrModalOpen(true)}
           />
 
@@ -127,11 +148,11 @@ export function DashboardView() {
             debugMode={debugMode}
             isPcProfile={isPcProfile}
             selectedWifi={selectedWifi}
-            onScan={() => void handleScan()}
-            onCancelConnect={() => void handleCancelConnect()}
-            onConnectDevice={(dev) => void handleConnectDevice(dev)}
-            onConnectBleLan={(address, name) => void handleConnectBleLan(address, name)}
-            onConnectBleP2p={(address, name) => void handleConnectBleP2p(address, name)}
+            onScan={() => void scan()}
+            onCancelConnect={() => void cancelConnect()}
+            onConnectDevice={(dev) => void connectDevice(dev)}
+            onConnectBleLan={(address, name) => void connectBleLan(address, name)}
+            onConnectBleP2p={(address, name) => void connectBleP2p(address, name)}
           />
         </div>
       </section>
@@ -177,7 +198,7 @@ export function DashboardView() {
             (connecting ? (
               <button
                 type="button"
-                onClick={() => void handleCancelConnect()}
+                onClick={() => void cancelConnect()}
                 className="ln-btn-sec px-2.5 py-1 text-xs flex items-center gap-1"
               >
                 <X size={11} />
@@ -187,7 +208,7 @@ export function DashboardView() {
               <button
                 type="button"
                 disabled={connecting}
-                onClick={() => void handleUpgradeP2p()}
+                onClick={() => void upgradeP2p()}
                 className="ln-btn-sec px-2.5 py-1 text-xs"
               >
                 {t('dashboard.upgradeP2p')}
@@ -195,7 +216,7 @@ export function DashboardView() {
             ))}
           <button
             type="button"
-            onClick={handleDisconnect}
+            onClick={disconnect}
             className="ln-btn-sec px-2.5 py-1 text-xs"
           >
             {t('common.disconnect')}
@@ -209,17 +230,17 @@ export function DashboardView() {
           session={session}
           activeAccount={activeAccount}
           relayState={relayState}
-          onOpenDesktop={() => void handleOpenDesktop()}
-          onOpenRelay={() => void handleOpenRelay()}
+          onOpenDesktop={() => void openDesktop()}
+          onOpenRelay={() => void openRelay()}
         />
 
         <QuickFeatureCards
           receivedDir={receivedDir}
           clipboardEnabled={session.clipboard_enabled}
           latestClipboard={clipboardHistory[0] ?? null}
-          onSendFiles={(paths) => void handleSendFiles(paths)}
-          onOpenReceivedDir={handleOpenReceivedDir}
-          onToggleClipboard={handleToggleClipboard}
+          onSendFiles={(paths) => void sendFiles(paths)}
+          onOpenReceivedDir={openReceivedDir}
+          onToggleClipboard={toggleClipboard}
         />
       </div>
     </section>

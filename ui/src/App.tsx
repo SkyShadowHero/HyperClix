@@ -1,10 +1,9 @@
+import { useShallow } from 'zustand/react/shallow';
 import { useI18n } from './lib/i18n';
-import {
-  AppProvider,
-  useAppContext,
-  useLogsToastContext,
-  useTransferContext,
-} from './context/AppContext';
+import { useAppStore } from './store/appStore';
+import { useLiveStore } from './store/liveStore';
+import { useAppBootstrap } from './hooks/useAppBootstrap';
+import { useDaemonEvents } from './hooks/useDaemonEvents';
 import { Sidebar } from './components/Sidebar';
 import { EulaGate } from './components/EulaGate';
 import { QrLoginModal } from './components/QrLoginModal';
@@ -27,24 +26,24 @@ export function App() {
     return <ViewerWindow streamId={streamId} />;
   }
 
-  return (
-    <AppProvider>
-      <MainApp />
-    </AppProvider>
-  );
+  return <MainApp />;
 }
 
 function FilesTab() {
-  const {
-    config,
-    session,
-    receivedDir,
-    handleSaveConfig,
-    handleSendFiles,
-    handleCancelTransfers,
-    handleOpenReceivedDir,
-  } = useAppContext();
-  const { activeTransferIds, transferState } = useTransferContext();
+  const { config, session, receivedDir } = useAppStore(
+    useShallow((s) => ({
+      config: s.config,
+      session: s.session,
+      receivedDir: s.receivedDir,
+    })),
+  );
+  const { activeTransferIds, transferState } = useLiveStore(
+    useShallow((s) => ({
+      activeTransferIds: s.activeTransferIds,
+      transferState: s.transferState,
+    })),
+  );
+  const { saveConfig, sendFiles, cancelTransfers, openReceivedDir } = useAppStore.getState();
 
   if (!config) return null;
 
@@ -54,26 +53,28 @@ function FilesTab() {
       receivedDir={receivedDir}
       activeTransferIds={activeTransferIds}
       transferState={transferState}
-      onSendFiles={(paths) => void handleSendFiles(paths)}
-      onCancelTransfers={handleCancelTransfers}
-      onOpenReceivedDir={handleOpenReceivedDir}
+      onSendFiles={(paths) => void sendFiles(paths)}
+      onCancelTransfers={cancelTransfers}
+      onOpenReceivedDir={openReceivedDir}
       onChangeReceivedDir={(path) => {
-        void handleSaveConfig({ ...config, received_dir: path });
+        void saveConfig({ ...config, received_dir: path });
       }}
     />
   );
 }
 
 function LogsTab() {
-  const { handleChangeLogLevel } = useAppContext();
-  const { logs, setLogs, logLevel } = useLogsToastContext();
+  const { logs, logLevel } = useLiveStore(
+    useShallow((s) => ({ logs: s.logs, logLevel: s.logLevel })),
+  );
+  const { clearLogs, changeLogLevel } = useLiveStore.getState();
 
   return (
     <LogsView
       logs={logs}
       logLevel={logLevel}
-      onChangeLogLevel={handleChangeLogLevel}
-      onClear={() => setLogs([])}
+      onChangeLogLevel={changeLogLevel}
+      onClear={clearLogs}
     />
   );
 }
@@ -84,15 +85,22 @@ function ToastStack() {
     session,
     connecting,
     reconnectPrompt,
-    setReconnectPrompt,
     versionInfo,
     mismatchDismissed,
-    setMismatchDismissed,
     restartingDaemon,
-    handleReconnectLast,
-    handleRestartDaemon,
-  } = useAppContext();
-  const { toasts } = useLogsToastContext();
+  } = useAppStore(
+    useShallow((s) => ({
+      session: s.session,
+      connecting: s.connecting,
+      reconnectPrompt: s.reconnectPrompt,
+      versionInfo: s.versionInfo,
+      mismatchDismissed: s.mismatchDismissed,
+      restartingDaemon: s.restartingDaemon,
+    })),
+  );
+  const { setReconnectPrompt, setMismatchDismissed, reconnectLast, restartDaemon } =
+    useAppStore.getState();
+  const toasts = useLiveStore((s) => s.toasts);
 
   const showMismatch = Boolean(versionInfo?.version_mismatch && !mismatchDismissed);
   const showReconnect = Boolean(reconnectPrompt && !session.connected && !connecting);
@@ -117,7 +125,7 @@ function ToastStack() {
             <button
               type="button"
               disabled={restartingDaemon}
-              onClick={() => void handleRestartDaemon()}
+              onClick={() => void restartDaemon()}
               className="ln-btn-primary px-2.5 py-1 text-[11px]"
             >
               {restartingDaemon ? t('app.restartingDaemon') : t('app.restartDaemon')}
@@ -142,7 +150,7 @@ function ToastStack() {
               type="button"
               onClick={() => {
                 setReconnectPrompt(null);
-                void handleReconnectLast();
+                void reconnectLast();
               }}
               className="ln-btn-primary px-2.5 py-1 text-[11px]"
             >
@@ -175,39 +183,60 @@ function ToastStack() {
 
 function MainApp() {
   const { t } = useI18n();
+  useAppBootstrap();
+  useDaemonEvents();
+
+  const { notify } = useLiveStore.getState();
   const {
     config,
     showWizard,
-    setShowWizard,
     activeTab,
-    setActiveTab,
     accounts,
     activeAccount,
     session,
     interfaces,
     wifiInterfaces,
-    setSelectedWifi,
-    setSelectedLanIp,
     apps,
     appsLoading,
     relayState,
     clipboardHistory,
     qrModalOpen,
+  } = useAppStore(
+    useShallow((s) => ({
+      config: s.config,
+      showWizard: s.showWizard,
+      activeTab: s.activeTab,
+      accounts: s.accounts,
+      activeAccount: s.activeAccount,
+      session: s.session,
+      interfaces: s.interfaces,
+      wifiInterfaces: s.wifiInterfaces,
+      apps: s.apps,
+      appsLoading: s.appsLoading,
+      relayState: s.relayState,
+      clipboardHistory: s.clipboardHistory,
+      qrModalOpen: s.qrModalOpen,
+    })),
+  );
+  const {
+    setShowWizard,
+    setActiveTab,
+    setSelectedWifi,
+    setSelectedLanIp,
     setQrModalOpen,
-    notify,
-    handleSaveConfig,
-    handleScan,
-    handleOpenDesktop,
-    handleOpenApp,
-    handleRefreshApps,
-    handleOpenRelay,
-    handleToggleClipboard,
-    handleSendClipboardText,
-    handleOpenCamera,
-    handleSwitchAccount,
-    handleRefreshCert,
-    handleRemoveAccount,
-  } = useAppContext();
+    saveConfig,
+    scan,
+    openDesktop,
+    openApp,
+    refreshApps,
+    openRelay,
+    toggleClipboard,
+    sendClipboardText,
+    openCamera,
+    switchAccount,
+    refreshCert,
+    removeAccount,
+  } = useAppStore.getState();
 
   if (!config) {
     return (
@@ -221,7 +250,7 @@ function MainApp() {
     return (
       <EulaGate
         onAccept={(language) =>
-          void handleSaveConfig({ ...config, eula_accepted: true, language })
+          void saveConfig({ ...config, eula_accepted: true, language })
         }
       />
     );
@@ -236,12 +265,12 @@ function MainApp() {
         interfaces={interfaces}
         wifiInterfaces={wifiInterfaces}
         onConfigChange={async (next) => {
-          await handleSaveConfig(next);
+          await saveConfig(next);
           if (next.preferred_lan_ip) setSelectedLanIp(next.preferred_lan_ip);
           if (next.preferred_wifi_iface) setSelectedWifi(next.preferred_wifi_iface);
         }}
         onComplete={async () => {
-          await handleSaveConfig({ ...config, onboarding_completed: true });
+          await saveConfig({ ...config, onboarding_completed: true });
           setShowWizard(false);
         }}
         onError={(m) => notify('error', m)}
@@ -258,16 +287,16 @@ function MainApp() {
         accounts={accounts}
         activeAccount={activeAccount}
         relayState={relayState}
-        onSwitchAccount={handleSwitchAccount}
-        onRefreshCert={handleRefreshCert}
-        onRemoveAccount={handleRemoveAccount}
+        onSwitchAccount={switchAccount}
+        onRefreshCert={refreshCert}
+        onRemoveAccount={removeAccount}
         onOpenQrLogin={() => setQrModalOpen(true)}
         onQuickScan={() => {
           setActiveTab('dashboard');
-          if (!session.connected) void handleScan();
+          if (!session.connected) void scan();
         }}
-        onQuickMirror={() => void handleOpenDesktop()}
-        onOpenRelay={() => void handleOpenRelay()}
+        onQuickMirror={() => void openDesktop()}
+        onOpenRelay={() => void openRelay()}
       />
 
       {activeTab === 'dashboard' && <DashboardView />}
@@ -278,10 +307,10 @@ function MainApp() {
           apps={apps}
           loading={appsLoading}
           relayState={relayState}
-          onRefreshApps={() => void handleRefreshApps()}
-          onOpenDesktop={() => void handleOpenDesktop()}
-          onOpenApp={(pkg) => void handleOpenApp(pkg)}
-          onOpenRelay={() => void handleOpenRelay()}
+          onRefreshApps={() => void refreshApps()}
+          onOpenDesktop={() => void openDesktop()}
+          onOpenApp={(pkg) => void openApp(pkg)}
+          onOpenRelay={() => void openRelay()}
         />
       )}
 
@@ -291,8 +320,8 @@ function MainApp() {
         <ClipboardView
           session={session}
           history={clipboardHistory}
-          onToggle={handleToggleClipboard}
-          onSendText={handleSendClipboardText}
+          onToggle={toggleClipboard}
+          onSendText={sendClipboardText}
         />
       )}
 
@@ -300,8 +329,8 @@ function MainApp() {
         <CameraView
           session={session}
           config={config}
-          onUpdateConfig={(next) => void handleSaveConfig(next)}
-          onOpenCamera={handleOpenCamera}
+          onUpdateConfig={(next) => void saveConfig(next)}
+          onOpenCamera={openCamera}
         />
       )}
 

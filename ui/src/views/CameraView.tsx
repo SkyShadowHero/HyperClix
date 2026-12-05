@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Camera } from 'lucide-react';
 import type { AppConfig, SessionSummary } from '../lib/api';
 import { WindowControls } from '../components/WindowControls';
+import { SettingToggleRow } from '../components/SettingToggleRow';
 import { useI18n } from '../lib/i18n';
 
 interface CameraViewProps {
@@ -113,17 +114,12 @@ export function CameraView({
         </div>
 
         <div className="ln-card p-4 space-y-3">
-          <div className="flex items-center justify-between">
-            <span className="font-medium">{t('camera.v4l2Toggle')}</span>
-            <button
-              type="button"
-              data-on={config.v4l2_enabled}
-              onClick={() =>
-                onUpdateConfig({ ...config, v4l2_enabled: !config.v4l2_enabled })
-              }
-              className="ln-switch"
-            />
-          </div>
+          <SettingToggleRow
+            className=""
+            title={t('camera.v4l2Toggle')}
+            checked={config.v4l2_enabled}
+            onToggle={() => onUpdateConfig({ ...config, v4l2_enabled: !config.v4l2_enabled })}
+          />
           {config.v4l2_enabled && (
             <div className="flex items-center gap-2">
               <span className="text-[11px] shrink-0" style={{ color: 'var(--hc-text-subtle)' }}>

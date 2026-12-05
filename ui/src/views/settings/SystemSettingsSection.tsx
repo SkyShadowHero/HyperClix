@@ -10,6 +10,7 @@ import {
   type UpdateCheckResult,
 } from '../../lib/api';
 import { useI18n } from '../../lib/i18n';
+import { Switch } from '../../components/SettingToggleRow';
 import { AppWindowMemoryRow } from './AppWindowMemoryRow';
 
 interface SystemSettingsSectionProps {
@@ -86,12 +87,11 @@ export function SystemSettingsSection({
       <div className="p-3.5 flex items-center justify-between">
         <span className="font-medium">{t('settings.autostart')}</span>
         {autostart?.installed ? (
-          <button
-            type="button"
+          <Switch
+            checked={autostart.enabled}
             disabled={autostartBusy}
-            data-on={autostart.enabled}
-            onClick={() => void toggleAutostart()}
-            className="ln-switch"
+            ariaLabel={t('settings.autostart')}
+            onToggle={() => void toggleAutostart()}
           />
         ) : (
           <span className="text-[11px]" style={{ color: 'var(--hc-text-subtle)' }}>

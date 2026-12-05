@@ -5,6 +5,8 @@ mod session;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use session::transfer_event_to_dto;
+
 use crate::{clipboard_bridge::ClipboardBridge, i18n, tray::HyperClixTray};
 use hyperclix_core::{
     Account, Session,
@@ -44,43 +46,126 @@ pub(crate) struct ActiveCamera {
     pub watcher_task: AbortHandle,
 }
 
+pub(crate) struct ActiveSession {
+    pub session: Option<Session>,
+    pub device_name: String,
+    pub clipboard: Option<Clipboard>,
+    pub clipboard_bridge: Option<ClipboardBridge>,
+    pub relay: Option<RelayMonitor>,
+    pub relay_task: Option<(AbortHandle, Arc<()>)>,
+    pub receiver_stop: Option<watch::Sender<bool>>,
+    pub session_watcher: Option<AbortHandle>,
+    pub transfers: BTreeMap<String, TransferTask>,
+    pub screens: BTreeMap<String, ActiveScreen>,
+    pub closing_screens: BTreeMap<String, watch::Receiver<bool>>,
+    pub cameras: BTreeMap<String, ActiveCamera>,
+}
+
+impl ActiveSession {
+    pub(crate) fn new(
+        session: Session,
+        device_name: String,
+        receiver_stop: watch::Sender<bool>,
+        session_watcher: AbortHandle,
+    ) -> Self {
+        Self {
+            session: Some(session),
+            device_name,
+            clipboard: None,
+            clipboard_bridge: None,
+            relay: None,
+            relay_task: None,
+            receiver_stop: Some(receiver_stop),
+            session_watcher: Some(session_watcher),
+            transfers: BTreeMap::new(),
+            screens: BTreeMap::new(),
+            closing_screens: BTreeMap::new(),
+            cameras: BTreeMap::new(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn detached_for_test(
+        receiver_stop: watch::Sender<bool>,
+        session_watcher: AbortHandle,
+    ) -> Self {
+        Self {
+            session: None,
+            device_name: String::new(),
+            clipboard: None,
+            clipboard_bridge: None,
+            relay: None,
+            relay_task: None,
+            receiver_stop: Some(receiver_stop),
+            session_watcher: Some(session_watcher),
+            transfers: BTreeMap::new(),
+            screens: BTreeMap::new(),
+            closing_screens: BTreeMap::new(),
+            cameras: BTreeMap::new(),
+        }
+    }
+
+    /// Stop all background tasks and close every resource owned by this session.
+    pub(crate) async fn close(self) {
+        if let Some(stop) = self.receiver_stop {
+            stop.send_replace(true);
+        }
+        if let Some(task) = self.session_watcher {
+            task.abort();
+        }
+        if let Some((task, _)) = self.relay_task {
+            task.abort();
+        }
+        for task in self.transfers.values() {
+            task.cancel();
+        }
+        if let Some(bridge) = self.clipboard_bridge {
+            bridge.stop().await;
+        }
+        for (_, mut active) in self.screens {
+            active.audio_task.abort();
+            active.watcher_task.abort();
+            if let Some(bridge) = active.bridge.take() {
+                let _ = bridge.close().await;
+            }
+            let _ = active.screen.close().await;
+        }
+        for (_, mut active) in self.cameras {
+            active.watcher_task.abort();
+            if let Some(bridge) = active.bridge.take() {
+                let _ = bridge.close().await;
+            }
+            let _ = active.preview.close().await;
+        }
+        if let Some(clip) = self.clipboard {
+            let _ = clip.close().await;
+        }
+        if let Some(relay) = self.relay {
+            relay.close().await;
+        }
+        if let Some(session) = self.session {
+            let _ = session.close().await;
+        }
+    }
+}
+
 pub(crate) struct DaemonState {
     pub account: Option<Account>,
     pub ble_cache: BTreeMap<String, BleDevice>,
-    pub session: Option<Session>,
+    pub active: Option<ActiveSession>,
     pub session_id: u64,
     pub connect_cancel: Option<watch::Sender<bool>>,
     pub connect_seq: u64,
-    pub device_name: String,
     pub receive: watch::Sender<ReceiveSettings>,
     pub notify_on_receive: bool,
     pub language: String,
     pub shutdown_tx: watch::Sender<bool>,
     pub tray: Option<ksni::Handle<HyperClixTray>>,
-    pub clipboard: Option<Clipboard>,
-    pub clipboard_bridge: Option<ClipboardBridge>,
     pub clipboard_history: VecDeque<ClipboardHistoryEntry>,
-    pub relay: Option<RelayMonitor>,
-    pub relay_task: Option<(AbortHandle, Arc<()>)>,
-    pub receiver_stop: Option<watch::Sender<bool>>,
-    pub session_watcher: Option<AbortHandle>,
     pub login_gen: u64,
     pub login_task: Option<AbortHandle>,
     pub login_staging: Option<PathBuf>,
-    pub transfers: BTreeMap<String, TransferTask>,
-    pub screens: BTreeMap<String, ActiveScreen>,
-    pub closing_screens: BTreeMap<String, watch::Receiver<bool>>,
-    pub cameras: BTreeMap<String, ActiveCamera>,
     pub log_buffer: Arc<StdMutex<VecDeque<LogEntryDto>>>,
-}
-
-pub(crate) struct SessionResources {
-    pub session: Option<Session>,
-    pub clipboard: Option<Clipboard>,
-    pub clipboard_bridge: Option<ClipboardBridge>,
-    pub relay: Option<RelayMonitor>,
-    pub screens: BTreeMap<String, ActiveScreen>,
-    pub cameras: BTreeMap<String, ActiveCamera>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -123,67 +208,41 @@ impl DaemonState {
             Self {
                 account,
                 ble_cache: BTreeMap::new(),
-                session: None,
+                active: None,
                 session_id: 0,
                 connect_cancel: None,
                 connect_seq: 0,
-                device_name: String::new(),
                 receive,
                 notify_on_receive: cfg.notify_on_receive,
                 language: i18n::resolve_locale(&cfg.language),
                 shutdown_tx,
                 tray: None,
-                clipboard: None,
-                clipboard_bridge: None,
                 clipboard_history: VecDeque::new(),
-                relay: None,
-                relay_task: None,
-                receiver_stop: None,
-                session_watcher: None,
                 login_gen: 0,
                 login_task: None,
                 login_staging: None,
-                transfers: BTreeMap::new(),
-                screens: BTreeMap::new(),
-                closing_screens: BTreeMap::new(),
-                cameras: BTreeMap::new(),
                 log_buffer: Arc::new(StdMutex::new(VecDeque::new())),
             },
             shutdown_rx,
         )
     }
 
-    /// Atomically detach all active session resources if `expected_id` is `None`
-    /// or matches `self.session_id`. Returns `None` without mutating state when a
-    /// stale `expected_id` does not match the current session generation.
-    pub(crate) fn take_session_if(&mut self, expected_id: Option<u64>) -> Option<SessionResources> {
+    pub(crate) fn active_session(&self) -> Option<&Session> {
+        self.active.as_ref().and_then(|a| a.session.as_ref())
+    }
+
+    /// Atomically detach the active session if `expected_id` is `None` or matches
+    /// `self.session_id`. Returns `None` without mutating state when no session is
+    /// active or when a stale `expected_id` does not match the current generation.
+    pub(crate) fn take_session_if(&mut self, expected_id: Option<u64>) -> Option<ActiveSession> {
         if let Some(id) = expected_id
             && self.session_id != id
         {
             return None;
         }
+        let active = self.active.take()?;
         self.session_id = self.session_id.wrapping_add(1);
-        if let Some(stop) = self.receiver_stop.take() {
-            stop.send_replace(true);
-        }
-        if let Some(task) = self.session_watcher.take() {
-            task.abort();
-        }
-        if let Some((task, _)) = self.relay_task.take() {
-            task.abort();
-        }
-        for task in self.transfers.values() {
-            task.cancel();
-        }
-        self.transfers.clear();
-        Some(SessionResources {
-            session: self.session.take(),
-            clipboard: self.clipboard.take(),
-            clipboard_bridge: self.clipboard_bridge.take(),
-            relay: self.relay.take(),
-            screens: std::mem::take(&mut self.screens),
-            cameras: std::mem::take(&mut self.cameras),
-        })
+        Some(active)
     }
 }
 
@@ -300,16 +359,16 @@ impl HyperClixDaemon {
         self.state
             .lock()
             .await
-            .session
-            .clone()
+            .active_session()
+            .cloned()
             .ok_or_else(|| zbus::fdo::Error::Failed("not connected to phone".into()))
     }
 
     pub(crate) async fn require_session_with_id(&self) -> zbus::fdo::Result<(Session, u64)> {
         let st = self.state.lock().await;
         let session = st
-            .session
-            .clone()
+            .active_session()
+            .cloned()
             .ok_or_else(|| zbus::fdo::Error::Failed("not connected to phone".into()))?;
         Ok((session, st.session_id))
     }
@@ -355,8 +414,8 @@ impl HyperClixDaemon {
 
     pub(crate) async fn build_session_summary(&self) -> SessionSummary {
         let st = self.state.lock().await;
-        match &st.session {
-            Some(session) => SessionSummary {
+        match st.active.as_ref().and_then(|a| a.session.as_ref().map(|s| (a, s))) {
+            Some((active, session)) => SessionSummary {
                 connected: true,
                 state: session.state().to_string(),
                 link_kind: session.link_kind().map(|k| format!("{k:?}")),
@@ -364,8 +423,8 @@ impl HyperClixDaemon {
                 peer_ip: (!session.peer_ip().is_unspecified()).then(|| session.peer_ip()),
                 peer_port: session.peer_port(),
                 peer_name: session.peer_short_id(),
-                clipboard_enabled: st.clipboard.is_some(),
-                relay_enabled: st.relay.is_some(),
+                clipboard_enabled: active.clipboard.is_some(),
+                relay_enabled: active.relay.is_some(),
             },
             None => SessionSummary::disconnected(),
         }

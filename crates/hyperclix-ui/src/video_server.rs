@@ -57,6 +57,7 @@ impl Callback for StreamAuthCallback<'_> {
 }
 
 #[derive(Clone, Debug, Serialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum ViewerMeta {
     Screen(ScreenStreamMeta),
@@ -64,6 +65,7 @@ pub(crate) enum ViewerMeta {
 }
 
 #[derive(Clone, Debug, Serialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub(crate) struct ViewerBootstrap {
     pub stream_id: String,
     pub ws_url: String,

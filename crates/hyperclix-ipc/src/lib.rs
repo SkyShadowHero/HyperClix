@@ -7,7 +7,64 @@ pub mod logging;
 pub mod mac;
 pub mod paths;
 pub mod process;
-pub use client::DaemonClient;
+pub use client::{DAEMON_RPC_CONTRACT, DaemonClient};
+
+/// UI activation actions sent between tray / secondary UI instances / daemon.
+pub mod actions {
+    pub const SHOW: &str = "show";
+    pub const OPEN_DESKTOP: &str = "open_desktop";
+}
+
+/// Media stream format hints passed from `hyperclixd` to `hyperclix-ui` / `hyperclix-media`.
+pub mod stream_hints {
+    pub const DESKTOP_TS: &str = "desktop.ts";
+    pub const CAMERA_H264: &str = "camera.h264";
+    pub const CAMERA_HEVC: &str = "camera.hevc";
+}
+
+/// Session D-Bus signal names emitted by `hyperclixd` on `DAEMON_INTERFACE`.
+pub mod signals {
+    pub const SESSION_STATE_CHANGED: &str = "SessionStateChanged";
+    pub const LOGS_EMITTED: &str = "LogsEmitted";
+    pub const LOGIN_FINISHED: &str = "LoginFinished";
+    pub const CLIPBOARD_CONTENT_RECEIVED: &str = "ClipboardContentReceived";
+    pub const CLIPBOARD_HISTORY_UPDATED: &str = "ClipboardHistoryUpdated";
+    pub const UI_ACTION_REQUESTED: &str = "UiActionRequested";
+    pub const TRANSFER_EVENT: &str = "TransferEvent";
+    pub const RELAY_EVENT: &str = "RelayEvent";
+    pub const SCREEN_AUDIO_CHANGED: &str = "ScreenAudioChanged";
+    pub const SCREEN_CONFIG_CHANGED: &str = "ScreenConfigChanged";
+    pub const ERROR_OCCURRED: &str = "ErrorOccurred";
+
+    pub const ALL: &[&str] = &[
+        SESSION_STATE_CHANGED,
+        LOGS_EMITTED,
+        LOGIN_FINISHED,
+        CLIPBOARD_CONTENT_RECEIVED,
+        CLIPBOARD_HISTORY_UPDATED,
+        UI_ACTION_REQUESTED,
+        TRANSFER_EVENT,
+        RELAY_EVENT,
+        SCREEN_AUDIO_CHANGED,
+        SCREEN_CONFIG_CHANGED,
+        ERROR_OCCURRED,
+    ];
+}
+
+/// Tauri frontend event channel names emitted by `hyperclix-ui`.
+pub mod events {
+    pub const SESSION_STATE: &str = "daemon://session-state";
+    pub const CLIPBOARD_CONTENT: &str = "daemon://clipboard-content";
+    pub const CLIPBOARD_HISTORY: &str = "daemon://clipboard-history";
+    pub const TRANSFER: &str = "daemon://transfer";
+    pub const RELAY: &str = "daemon://relay";
+    pub const ERROR: &str = "daemon://error";
+    pub const LOGIN_FINISHED: &str = "daemon://login-finished";
+    pub const SCREEN_CONFIG: &str = "daemon://screen-config";
+    pub const UI_ACTION: &str = "daemon://ui-action";
+    pub const CONFIG_UPDATED: &str = "config://updated";
+    pub const LOG_ENTRIES: &str = "log://entries";
+}
 
 /// Freedesktop / GTK4 Application ID.
 pub const APP_ID: &str = "xyz.zeroform.HyperClix";
@@ -31,6 +88,7 @@ pub const P2P_POLKIT_ACTION: &str = "xyz.zeroform.hyperclix.p2p.join";
 /// Daemon-relevant subset of `~/.config/hyperclix/config.json`, shared across
 /// `hyperclixd` and `hyperclix-ui` as a single source of truth.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(default)]
 pub struct DaemonSettings {
     pub received_dir: String,
@@ -51,6 +109,7 @@ impl Default for DaemonSettings {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct AccountSummary {
     pub id: String,
     pub user_id: String,
@@ -66,11 +125,15 @@ pub struct AccountSummary {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct SessionSummary {
     pub connected: bool,
     pub state: String,
+    #[cfg_attr(feature = "ts-export", ts(type = "'Direct' | 'Lan' | 'Ble' | null"))]
     pub link_kind: Option<String>,
+    #[cfg_attr(feature = "ts-export", ts(type = "string | null"))]
     pub local_ip: Option<Ipv4Addr>,
+    #[cfg_attr(feature = "ts-export", ts(type = "string | null"))]
     pub peer_ip: Option<Ipv4Addr>,
     #[serde(default)]
     pub peer_port: Option<u16>,
@@ -96,14 +159,19 @@ impl SessionSummary {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct InterfaceDto {
     pub name: String,
+    #[cfg_attr(feature = "ts-export", ts(type = "string"))]
     pub address: Ipv4Addr,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct DeviceEndpointDto {
+    #[cfg_attr(feature = "ts-export", ts(type = "string"))]
     pub local_ip: Ipv4Addr,
+    #[cfg_attr(feature = "ts-export", ts(type = "string"))]
     pub ip: Ipv4Addr,
     pub port: u16,
     pub name: String,
@@ -120,6 +188,7 @@ pub struct PhoneAppDto {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct BleDeviceDto {
     pub address: String,
     pub address_type: String,
@@ -133,8 +202,10 @@ pub struct BleDeviceDto {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct ScreenStreamMeta {
     pub stream_id: String,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub session_id: u64,
     pub screen_id: u32,
     pub width: u32,
@@ -147,11 +218,14 @@ pub struct ScreenStreamMeta {
     pub hint: String,
     pub focus_muted: bool,
     #[serde(default)]
+    #[cfg_attr(feature = "ts-export", ts(type = "'Direct' | 'Lan' | 'Ble' | null"))]
     pub link_kind: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct ScreenConfigDto {
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub session_id: u64,
     pub screen_id: u32,
     pub width: u32,
@@ -164,6 +238,7 @@ pub struct ScreenConfigDto {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct CameraStreamMeta {
     pub stream_id: String,
     pub camera_id: String,
@@ -172,6 +247,7 @@ pub struct CameraStreamMeta {
     pub fps: u32,
     pub hint: String,
     #[serde(default)]
+    #[cfg_attr(feature = "ts-export", ts(type = "'Direct' | 'Lan' | 'Ble' | null"))]
     pub link_kind: Option<String>,
 }
 
@@ -208,12 +284,14 @@ pub struct QrLoginInfo {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct ClipboardFileDto {
     pub path: String,
     pub mime_type: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct ClipboardContentDto {
     #[serde(default)]
     pub text: Option<String>,
@@ -224,13 +302,16 @@ pub struct ClipboardContentDto {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct ClipboardHistoryEntry {
     pub direction: String,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub timestamp_ms: u64,
     pub content: ClipboardContentDto,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct EnvCheckDto {
     pub daemon_ok: bool,
     pub bluetooth_ok: bool,
@@ -245,6 +326,7 @@ pub struct EnvCheckDto {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub enum RelayKind {
     /// A normal Android application that can be opened as a Mirror app screen.
     Mirror,
@@ -254,6 +336,7 @@ pub enum RelayKind {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct RelayApp {
     pub package: String,
     pub name: String,
@@ -266,11 +349,14 @@ pub struct RelayApp {
     pub support_handoff: bool,
     pub support_pin: bool,
     pub unregister: bool,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub start_time: i64,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub send_time: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub enum RelayContent {
     Browser {
         url: String,
@@ -278,17 +364,20 @@ pub enum RelayContent {
         cookie_len: usize,
         targets: Vec<String>,
         package: String,
+        #[cfg_attr(feature = "ts-export", ts(type = "number"))]
         session_id: u64,
     },
     Office {
         office_type: u32,
         url: String,
         path: String,
+        #[cfg_attr(feature = "ts-export", ts(type = "number"))]
         size: u64,
         progress_page: u32,
         progress_range: u32,
         progress_string: String,
         package: String,
+        #[cfg_attr(feature = "ts-export", ts(type = "number"))]
         session_id: u64,
     },
     Intent {
@@ -296,6 +385,7 @@ pub enum RelayContent {
         signature_len: usize,
         targets: Vec<String>,
         package: String,
+        #[cfg_attr(feature = "ts-export", ts(type = "number"))]
         session_id: u64,
     },
 }
@@ -311,26 +401,44 @@ impl RelayContent {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct RelayStateDto {
     pub enabled: bool,
     pub app: Option<RelayApp>,
     pub content: Option<RelayContent>,
     pub channel_id: Option<u32>,
+    #[cfg_attr(feature = "ts-export", ts(type = "'Direct' | 'Lan' | 'Ble' | null"))]
     pub link_kind: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RelayEventDto {
-    AppChanged { app: Option<RelayApp> },
-    Content { content: RelayContent },
-    MirrorRequested { session_id: u64 },
-    AttachRequested { session_id: u64 },
-    Closed { reason: String },
-    Error { error: String },
+    AppChanged {
+        app: Option<RelayApp>,
+    },
+    Content {
+        content: RelayContent,
+    },
+    MirrorRequested {
+        #[cfg_attr(feature = "ts-export", ts(type = "number"))]
+        session_id: u64,
+    },
+    AttachRequested {
+        #[cfg_attr(feature = "ts-export", ts(type = "number"))]
+        session_id: u64,
+    },
+    Closed {
+        reason: String,
+    },
+    Error {
+        error: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RelayOpenResult {
     External { target: String },
@@ -339,7 +447,66 @@ pub enum RelayOpenResult {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+pub struct TransferFileInfoDto {
+    pub name: String,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
+    pub size: u64,
+    pub id: String,
+    pub hash: String,
+    pub mime_type: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+pub struct TransferredFileDto {
+    pub info: TransferFileInfoDto,
+    pub path: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+pub struct TransferSummaryDto {
+    pub files: Vec<TransferredFileDto>,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
+    pub bytes: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TransferEventDto {
+    Preparing,
+    WaitingForIncoming,
+    WaitingForPhone,
+    Offer {
+        files: Vec<TransferFileInfoDto>,
+    },
+    Progress {
+        filename: String,
+        #[cfg_attr(feature = "ts-export", ts(type = "number"))]
+        transferred: u64,
+        #[cfg_attr(feature = "ts-export", ts(type = "number"))]
+        total: u64,
+        file_index: usize,
+        file_count: usize,
+    },
+    FileComplete {
+        file: TransferredFileDto,
+    },
+    Complete {
+        summary: TransferSummaryDto,
+    },
+    Cancelled,
+    Failed {
+        error: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub struct LogEntryDto {
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub ts_ms: u64,
     pub level: String,
     pub source: String,
@@ -382,6 +549,20 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<RelayEventDto>(&encoded).unwrap(),
             relay_event
+        );
+
+        let transfer_event = TransferEventDto::Progress {
+            filename: "photo.jpg".into(),
+            transferred: 1024,
+            total: 4096,
+            file_index: 1,
+            file_count: 3,
+        };
+        let encoded = serde_json::to_string(&transfer_event).unwrap();
+        assert!(encoded.contains(r#""kind":"progress""#));
+        assert_eq!(
+            serde_json::from_str::<TransferEventDto>(&encoded).unwrap(),
+            transfer_event
         );
     }
 }

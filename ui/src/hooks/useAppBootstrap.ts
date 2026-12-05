@@ -1,66 +1,19 @@
-import { useEffect, type Dispatch, type SetStateAction } from 'react';
-import {
-  api,
-  type AccountSummary,
-  type AppConfig,
-  type AppVersionInfo,
-  type InterfaceDto,
-  type LogEntryDto,
-} from '../lib/api';
+import { useEffect } from 'react';
+import { api, type LogEntryDto } from '../lib/api';
+import { useI18n } from '../lib/i18n';
 import { applyTheme } from '../lib/theme';
-import type { NavTab } from '../components/Sidebar';
+import { useAppStore } from '../store/appStore';
+import { runAction, useLiveStore } from '../store/liveStore';
 
-interface UseAppBootstrapParams {
-  config: AppConfig | null;
-  activeTab: NavTab;
-  sessionConnected: boolean;
-  appsCount: number;
-  appsLoading: boolean;
-  setLanguagePref: (lang: string) => void;
-  setDebugMode: Dispatch<SetStateAction<boolean>>;
-  setConfig: Dispatch<SetStateAction<AppConfig | null>>;
-  backgroundBlurSupported: boolean | null;
-  setBackgroundBlurSupported: Dispatch<SetStateAction<boolean | null>>;
-  setVersionInfo: Dispatch<SetStateAction<AppVersionInfo | null>>;
-  setLogLevel: Dispatch<SetStateAction<string>>;
-  setLogs: Dispatch<SetStateAction<LogEntryDto[]>>;
-  setInterfaces: Dispatch<SetStateAction<InterfaceDto[]>>;
-  setWifiInterfaces: Dispatch<SetStateAction<string[]>>;
-  setSelectedWifi: Dispatch<SetStateAction<string>>;
-  setSelectedLanIp: Dispatch<SetStateAction<string>>;
-  setShowWizard: Dispatch<SetStateAction<boolean>>;
-  setActiveTab: Dispatch<SetStateAction<NavTab>>;
-  refreshAccounts: () => Promise<{ list: AccountSummary[]; current: AccountSummary | null }>;
-  refreshLiveState: () => Promise<void>;
-  handleRefreshApps: () => Promise<void>;
-  notify: (kind: 'info' | 'error', text: string) => void;
-}
-
-export function useAppBootstrap({
-  config,
-  activeTab,
-  sessionConnected,
-  appsCount,
-  appsLoading,
-  setLanguagePref,
-  setDebugMode,
-  setConfig,
-  backgroundBlurSupported,
-  setBackgroundBlurSupported,
-  setVersionInfo,
-  setLogLevel,
-  setLogs,
-  setInterfaces,
-  setWifiInterfaces,
-  setSelectedWifi,
-  setSelectedLanIp,
-  setShowWizard,
-  setActiveTab,
-  refreshAccounts,
-  refreshLiveState,
-  handleRefreshApps,
-  notify,
-}: UseAppBootstrapParams) {
+export function useAppBootstrap() {
+  const { setLanguagePref } = useI18n();
+  const config = useAppStore((s) => s.config);
+  const backgroundBlurSupported = useAppStore((s) => s.backgroundBlurSupported);
+  const setBackgroundBlurSupported = useAppStore((s) => s.setBackgroundBlurSupported);
+  const activeTab = useAppStore((s) => s.activeTab);
+  const sessionConnected = useAppStore((s) => s.session.connected);
+  const appsCount = useAppStore((s) => s.apps.length);
+  const appsLoading = useAppStore((s) => s.appsLoading);
   // Sync theme and language preference
   useEffect(() => {
     if (!config) return;
@@ -107,19 +60,21 @@ export function useAppBootstrap({
   useEffect(() => {
     let cancelled = false;
     const init = async () => {
+      const app = useAppStore.getState();
+      const live = useLiveStore.getState();
       const [cfg, dbg] = await Promise.all([
         api.getConfig(),
         api.isDebugMode().catch(() => false),
       ]);
       if (cancelled) return;
-      setDebugMode(dbg);
-      setConfig(cfg);
+      app.setDebugMode(dbg);
+      app.setConfig(cfg);
       applyTheme(cfg.theme);
       setLanguagePref(cfg.language || 'auto');
 
       try {
         const [{ list }, ifaces, wifis, verInfo, recentLogs, currentLevel] = await Promise.all([
-          refreshAccounts(),
+          app.refreshAccounts(),
           api.listInterfaces(),
           api.listWifiInterfaces(),
           api.appVersionInfo().catch(() => null),
@@ -127,71 +82,47 @@ export function useAppBootstrap({
           api.getLogLevel().catch(() => 'info'),
         ]);
         if (cancelled) return;
-        if (verInfo) {
-          setVersionInfo(verInfo);
-        }
-        setLogLevel(currentLevel);
-        if (recentLogs.length > 0) {
-          setLogs((prev) => {
-            const seen = new Set(recentLogs.map((e) => `${e.ts_ms}:${e.source}:${e.message}`));
-            const tail = prev.filter((e) => !seen.has(`${e.ts_ms}:${e.source}:${e.message}`));
-            return [...recentLogs, ...tail].slice(-2000);
-          });
-        }
-        setInterfaces(ifaces);
-        setWifiInterfaces(wifis);
-        setSelectedWifi(
+        if (verInfo) app.setVersionInfo(verInfo);
+        live.setLogLevel(currentLevel);
+        live.prependRecentLogs(recentLogs);
+        app.setInterfaces(ifaces);
+        app.setWifiInterfaces(wifis);
+        app.setSelectedWifi(
           cfg.preferred_wifi_iface && wifis.includes(cfg.preferred_wifi_iface)
             ? cfg.preferred_wifi_iface
             : wifis[0] ?? '',
         );
-        setSelectedLanIp(
+        app.setSelectedLanIp(
           cfg.preferred_lan_ip && ifaces.some((i) => i.address === cfg.preferred_lan_ip)
             ? cfg.preferred_lan_ip
             : ifaces[0]?.address ?? '',
         );
-        await refreshLiveState();
+        await app.refreshLiveState();
         if (!cfg.onboarding_completed && list.length === 0) {
-          setShowWizard(true);
+          app.setShowWizard(true);
         }
         const pendingAction = await api.takePendingUiAction().catch(() => null);
         if (!cancelled && pendingAction) {
           if (pendingAction === 'open_desktop') {
-            void api.openDesktopViewer().catch((err) => notify('error', String(err)));
+            void runAction(() => api.openDesktopViewer());
           } else if (pendingAction === 'send_files') {
-            setActiveTab('files');
+            app.setActiveTab('files');
           }
         }
       } catch (err) {
-        if (!cancelled) notify('error', String(err));
+        if (!cancelled) live.notify('error', String(err));
       }
     };
     void init();
     return () => {
       cancelled = true;
     };
-  }, [
-    notify,
-    refreshAccounts,
-    refreshLiveState,
-    setActiveTab,
-    setConfig,
-    setDebugMode,
-    setInterfaces,
-    setLanguagePref,
-    setLogLevel,
-    setLogs,
-    setSelectedLanIp,
-    setSelectedWifi,
-    setShowWizard,
-    setVersionInfo,
-    setWifiInterfaces,
-  ]);
+  }, [setLanguagePref]);
 
   // Auto-load phone apps when switching to Apps tab
   useEffect(() => {
     if (activeTab === 'apps' && sessionConnected && appsCount === 0 && !appsLoading) {
-      void handleRefreshApps();
+      void useAppStore.getState().refreshApps();
     }
-  }, [activeTab, appsCount, appsLoading, handleRefreshApps, sessionConnected]);
+  }, [activeTab, appsCount, appsLoading, sessionConnected]);
 }

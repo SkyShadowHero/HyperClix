@@ -1,7 +1,7 @@
 import { useEffect, useRef, type MutableRefObject } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { api, type ScreenConfigDto, type ViewerBootstrap } from '../../lib/api';
+import { api, type ScreenConfigEventPayload, type ViewerBootstrap } from '../../lib/api';
 import {
   computeAppResizeDims,
   detectResizeAnchor,
@@ -43,27 +43,23 @@ export function useViewerAspect({
 
   // Rotation / resize updates pushed from phone (`ScreenConfigChanged`).
   useEffect(() => {
-    const unlistenPromise = listen<{ stream_id: string; config_json: string }>(
+    const unlistenPromise = listen<ScreenConfigEventPayload>(
       'daemon://screen-config',
       (event) => {
         if (event.payload.stream_id !== streamId) return;
-        try {
-          const cfg = JSON.parse(event.payload.config_json) as ScreenConfigDto;
-          if (cfg.real_width > 0 && cfg.real_height > 0) {
-            nativePhoneDimsRef.current = { width: cfg.real_width, height: cfg.real_height };
+        const cfg = event.payload.config;
+        if (cfg.real_width > 0 && cfg.real_height > 0) {
+          nativePhoneDimsRef.current = { width: cfg.real_width, height: cfg.real_height };
+        }
+        const w = cfg.width || cfg.real_width;
+        const h = cfg.height || cfg.real_height;
+        if (w > 0 && h > 0) {
+          const next = { width: w, height: h };
+          const flipped = didOrientationFlip(phoneDimsRef.current, next);
+          setPhoneDims(next);
+          if (!isAppWindow) {
+            void api.fitViewerAspect(streamId, w, h, flipped ? 'orientation' : 'contain');
           }
-          const w = cfg.width || cfg.real_width;
-          const h = cfg.height || cfg.real_height;
-          if (w > 0 && h > 0) {
-            const next = { width: w, height: h };
-            const flipped = didOrientationFlip(phoneDimsRef.current, next);
-            setPhoneDims(next);
-            if (!isAppWindow) {
-              void api.fitViewerAspect(streamId, w, h, flipped ? 'orientation' : 'contain');
-            }
-          }
-        } catch {
-          // ignore
         }
       },
     );

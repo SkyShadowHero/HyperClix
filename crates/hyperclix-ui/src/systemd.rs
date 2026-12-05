@@ -9,6 +9,7 @@ const SYSTEMD_IFACE: &str = "org.freedesktop.systemd1.Manager";
 const DAEMON_UNIT: &str = "hyperclixd.service";
 
 #[derive(Clone, Copy, Debug, Serialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 pub(crate) struct AutostartStatus {
     pub installed: bool,
     pub enabled: bool,

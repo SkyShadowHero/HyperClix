@@ -64,17 +64,13 @@ impl ClipboardBridge {
             if !*stopped_check.borrow() {
                 let cleared = {
                     let mut st = daemon.state.lock().await;
-                    if st
-                        .clipboard_bridge
-                        .as_ref()
-                        .is_some_and(|b| Arc::ptr_eq(&b.tag, &task_tag))
-                    {
-                        let clip = st.clipboard.take();
-                        let bridge = st.clipboard_bridge.take();
-                        Some((clip, bridge))
-                    } else {
-                        None
-                    }
+                    st.active.as_mut().and_then(|active| {
+                        active
+                            .clipboard_bridge
+                            .as_ref()
+                            .is_some_and(|b| Arc::ptr_eq(&b.tag, &task_tag))
+                            .then(|| (active.clipboard.take(), active.clipboard_bridge.take()))
+                    })
                 };
                 if let Some((clip, _bridge)) = cleared {
                     if let Some(clip) = clip {

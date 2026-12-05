@@ -3,6 +3,7 @@ import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { FolderOpen } from 'lucide-react';
 import type { AppConfig, InterfaceDto } from '../../lib/api';
 import { Select } from '../../components/Select';
+import { SettingToggleRow } from '../../components/SettingToggleRow';
 import { useI18n } from '../../lib/i18n';
 
 interface TransferSettingsSectionProps {
@@ -97,39 +98,21 @@ export function TransferSettingsSection({
             )}
         </div>
 
-        <div className="p-3.5 flex items-center justify-between gap-4">
-          <div className="min-w-0">
-            <div className="font-medium">{t('settings.receivedFlat')}</div>
-            <div className="text-[11px] mt-0.5" style={{ color: 'var(--hc-text-subtle)' }}>
-              {t('settings.receivedFlatHint')}
-            </div>
-          </div>
-          <button
-            type="button"
-            data-on={config.received_flat}
-            onClick={() =>
-              onSaveConfig({ ...config, received_flat: !config.received_flat })
-            }
-            className="ln-switch shrink-0"
-          />
-        </div>
+        <SettingToggleRow
+          title={t('settings.receivedFlat')}
+          description={t('settings.receivedFlatHint')}
+          checked={config.received_flat}
+          onToggle={() => onSaveConfig({ ...config, received_flat: !config.received_flat })}
+        />
 
-        <div className="p-3.5 flex items-center justify-between gap-4">
-          <div className="min-w-0">
-            <div className="font-medium">{t('settings.notifyOnReceive')}</div>
-            <div className="text-[11px] mt-0.5" style={{ color: 'var(--hc-text-subtle)' }}>
-              {t('settings.notifyOnReceiveHint')}
-            </div>
-          </div>
-          <button
-            type="button"
-            data-on={config.notify_on_receive}
-            onClick={() =>
-              onSaveConfig({ ...config, notify_on_receive: !config.notify_on_receive })
-            }
-            className="ln-switch shrink-0"
-          />
-        </div>
+        <SettingToggleRow
+          title={t('settings.notifyOnReceive')}
+          description={t('settings.notifyOnReceiveHint')}
+          checked={config.notify_on_receive}
+          onToggle={() =>
+            onSaveConfig({ ...config, notify_on_receive: !config.notify_on_receive })
+          }
+        />
       </div>
 
       {/* Network Interfaces */}
