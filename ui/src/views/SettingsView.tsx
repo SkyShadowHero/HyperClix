@@ -1,5 +1,7 @@
+import { useShallow } from 'zustand/react/shallow';
 import { WindowControls } from '../components/WindowControls';
-import { useAppContext } from '../context/AppContext';
+import { useAppStore } from '../store/appStore';
+import { useLiveStore } from '../store/liveStore';
 import { useI18n } from '../lib/i18n';
 import { GeneralSettingsSection } from './settings/GeneralSettingsSection';
 import { TransferSettingsSection } from './settings/TransferSettingsSection';
@@ -8,6 +10,7 @@ import { SystemSettingsSection } from './settings/SystemSettingsSection';
 
 export function SettingsView() {
   const { t } = useI18n();
+  const { notify } = useLiveStore.getState();
   const {
     config,
     apps,
@@ -18,15 +21,28 @@ export function SettingsView() {
     selectedWifi,
     versionInfo,
     restartingDaemon,
-    handleRestartDaemon,
-    handleSelectLanIp,
-    handleSelectWifi,
-    handleSaveConfig,
-    handleSetAppWindowSize,
-    handleResetAppWindowSizes,
+  } = useAppStore(
+    useShallow((s) => ({
+      config: s.config,
+      apps: s.apps,
+      receivedDir: s.receivedDir,
+      interfaces: s.interfaces,
+      wifiInterfaces: s.wifiInterfaces,
+      selectedLanIp: s.selectedLanIp,
+      selectedWifi: s.selectedWifi,
+      versionInfo: s.versionInfo,
+      restartingDaemon: s.restartingDaemon,
+    })),
+  );
+  const {
+    restartDaemon,
+    selectLanIp,
+    selectWifi,
+    saveConfig,
+    setAppWindowSize,
+    resetAppWindowSizes,
     setShowWizard,
-    notify,
-  } = useAppContext();
+  } = useAppStore.getState();
 
   if (!config) return null;
 
@@ -44,7 +60,7 @@ export function SettingsView() {
       <div className="p-6 flex-1 overflow-y-auto space-y-3 text-xs">
         <GeneralSettingsSection
           config={config}
-          onSaveConfig={(next) => void handleSaveConfig(next)}
+          onSaveConfig={(next) => void saveConfig(next)}
         />
 
         <TransferSettingsSection
@@ -54,14 +70,14 @@ export function SettingsView() {
           wifiInterfaces={wifiInterfaces}
           selectedLanIp={selectedLanIp}
           selectedWifi={selectedWifi}
-          onSelectLanIp={handleSelectLanIp}
-          onSelectWifi={handleSelectWifi}
-          onSaveConfig={(next) => void handleSaveConfig(next)}
+          onSelectLanIp={selectLanIp}
+          onSelectWifi={selectWifi}
+          onSaveConfig={(next) => void saveConfig(next)}
         />
 
         <MediaSettingsSection
           config={config}
-          onSaveConfig={(next) => void handleSaveConfig(next)}
+          onSaveConfig={(next) => void saveConfig(next)}
         />
 
         <SystemSettingsSection
@@ -69,9 +85,9 @@ export function SettingsView() {
           apps={apps}
           versionInfo={versionInfo}
           restartingDaemon={restartingDaemon}
-          onRestartDaemon={() => void handleRestartDaemon()}
-          onSetAppWindowSize={(pkg, w, h) => void handleSetAppWindowSize(pkg, w, h)}
-          onResetAppWindowSizes={() => void handleResetAppWindowSizes()}
+          onRestartDaemon={() => void restartDaemon()}
+          onSetAppWindowSize={(pkg, w, h) => void setAppWindowSize(pkg, w, h)}
+          onResetAppWindowSizes={() => void resetAppWindowSizes()}
           onRerunWizard={() => setShowWizard(true)}
           onError={(m) => notify('error', m)}
         />
