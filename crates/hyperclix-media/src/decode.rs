@@ -179,6 +179,223 @@ fn fallback_to_software_decoder(
     Ok(sw_decoder)
 }
 
+fn transfer_vaapi_frame(
+    frame: &av::frame::Video,
+    sw_frame: &mut av::frame::Video,
+) -> std::result::Result<(), i32> {
+    let rc = unsafe {
+        av::ffi::av_frame_unref(sw_frame.as_mut_ptr());
+        let rc = av::ffi::av_hwframe_transfer_data(sw_frame.as_mut_ptr(), frame.as_ptr(), 0);
+        if rc == 0 {
+            let _ = av::ffi::av_frame_copy_props(sw_frame.as_mut_ptr(), frame.as_ptr());
+        }
+        rc
+    };
+    if rc == 0 { Ok(()) } else { Err(rc) }
+}
+
+fn is_frame_corrupt(frame: &av::frame::Video) -> bool {
+    unsafe {
+        let raw = &*frame.as_ptr();
+        (raw.flags & av::ffi::AV_FRAME_FLAG_CORRUPT) != 0 || raw.decode_error_flags != 0
+    }
+}
+
+struct VideoPipeline {
+    parameters: av::codec::Parameters,
+    video_base: f64,
+    decoder: av::decoder::Video,
+    vaapi_attached: Option<String>,
+    output: VideoOutput,
+    frame: av::frame::Video,
+    sw_frame: av::frame::Video,
+    first_video_frame: bool,
+}
+
+impl VideoPipeline {
+    fn open(
+        parameters: av::codec::Parameters,
+        video_base: f64,
+        hw_decode: bool,
+        control: &Arc<Control>,
+    ) -> Result<Self> {
+        let (decoder, vaapi_attached) = if hw_decode {
+            match open_video_decoder(&parameters, true) {
+                Ok(pair) => pair,
+                Err(vaapi_err) => {
+                    tracing::warn!(
+                        "[media={:p}] VA-API video decoder open failed ({vaapi_err:#}); falling back to software decoder",
+                        Arc::as_ptr(control)
+                    );
+                    open_video_decoder(&parameters, false).context("open software video decoder")?
+                }
+            }
+        } else {
+            open_video_decoder(&parameters, false).context("open software video decoder")?
+        };
+        tracing::info!(
+            "[media={:p}] video_decoder={:p} vaapi_attached={vaapi_attached:?}",
+            Arc::as_ptr(control),
+            unsafe { decoder.as_ptr() }
+        );
+        Ok(Self {
+            parameters,
+            video_base,
+            decoder,
+            vaapi_attached,
+            output: VideoOutput::default(),
+            frame: av::frame::Video::empty(),
+            sw_frame: av::frame::Video::empty(),
+            first_video_frame: true,
+        })
+    }
+
+    fn fallback_sw(&mut self, control: &Arc<Control>, stage: &str, err: impl std::fmt::Display) -> Result<()> {
+        self.decoder = fallback_to_software_decoder(
+            &self.parameters,
+            control,
+            &mut self.vaapi_attached,
+            &mut self.first_video_frame,
+            stage,
+            err,
+        )?;
+        Ok(())
+    }
+
+    fn decode_packet(
+        &mut self,
+        packet: Option<&av::Packet>,
+        options: &PlaybackOptions,
+        control: &Arc<Control>,
+    ) -> Result<()> {
+        let eof = packet.is_none();
+        let mut retried_sw = false;
+        'packet: loop {
+            let accepted = match send_decoder_packet(&mut self.decoder, packet) {
+                Ok(accepted) => accepted,
+                Err(av::Error::InvalidData) if !eof => {
+                    control.recover_video("video decoder rejected compressed data");
+                    true
+                }
+                Err(error) if self.vaapi_attached.is_some() => {
+                    self.fallback_sw(control, "send_packet", error)?;
+                    if !eof && !retried_sw {
+                        retried_sw = true;
+                        continue 'packet;
+                    }
+                    break 'packet;
+                }
+                Err(error) => return Err(error).context("video send_packet"),
+            };
+            let mut received = 0;
+            loop {
+                match self.decoder.receive_frame(&mut self.frame) {
+                    Ok(()) => {}
+                    Err(av::Error::Eof) => break,
+                    Err(av::Error::Other { errno }) if errno == libc::EAGAIN => break,
+                    Err(av::Error::InvalidData) if !eof => {
+                        control.recover_video("video decoder rejected compressed data");
+                        received += 1;
+                        continue;
+                    }
+                    Err(error) if self.vaapi_attached.is_some() => {
+                        self.fallback_sw(control, "receive_frame", error)?;
+                        if !eof && !retried_sw {
+                            retried_sw = true;
+                            continue 'packet;
+                        }
+                        break 'packet;
+                    }
+                    Err(error) => return Err(error).context("video receive_frame"),
+                }
+                if !self.process_received_frame(options, control)? {
+                    if !eof && !retried_sw {
+                        retried_sw = true;
+                        continue 'packet;
+                    }
+                    break 'packet;
+                }
+                received += 1;
+            }
+            if accepted {
+                break;
+            }
+            ensure!(received > 0, "Video decoder returned EAGAIN without output");
+        }
+        Ok(())
+    }
+
+    /// Returns `Ok(false)` when VA-API transfer failed and fell back to software decoding.
+    fn process_received_frame(
+        &mut self,
+        options: &PlaybackOptions,
+        control: &Arc<Control>,
+    ) -> Result<bool> {
+        let decoded_at = Instant::now();
+        let pts = self
+            .frame
+            .timestamp()
+            .or_else(|| self.frame.pts())
+            .map(|p| p as f64 * self.video_base);
+        let is_key = self.frame.is_key();
+        let frame_pts = self.frame.pts();
+
+        let (active_frame, used_hw) = if self.frame.format() == av::format::Pixel::VAAPI {
+            if let Err(transfer_rc) = transfer_vaapi_frame(&self.frame, &mut self.sw_frame) {
+                if self.vaapi_attached.is_some() {
+                    self.fallback_sw(
+                        control,
+                        "av_hwframe_transfer_data",
+                        format!("error code {transfer_rc}"),
+                    )?;
+                    return Ok(false);
+                }
+                anyhow::bail!("VA-API hwframe transfer failed: {transfer_rc}");
+            }
+            (&self.sw_frame, true)
+        } else {
+            (&self.frame, false)
+        };
+
+        if self.first_video_frame {
+            self.first_video_frame = false;
+            control.shared.lock().unwrap().stats.hw_decoder = used_hw.then(|| "VA-API".to_owned());
+            tracing::info!(
+                "[media={:p}] first decoded video: {}x{} fmt={:?} hw={} pts={pts:?}",
+                Arc::as_ptr(control),
+                active_frame.width(),
+                active_frame.height(),
+                active_frame.format(),
+                used_hw,
+            );
+        }
+
+        if is_frame_corrupt(active_frame) {
+            control.recover_video("decoded video frame flagged corrupt");
+            if !is_key {
+                return Ok(true);
+            }
+        } else if is_key && control.recovering_video.swap(false, Ordering::AcqRel) {
+            control
+                .shared
+                .lock()
+                .unwrap()
+                .stats
+                .waiting_for_video_keyframe = false;
+            tracing::info!(
+                "[media={:p}] video keyframe decoded: {}x{} pts={:?}",
+                Arc::as_ptr(control),
+                active_frame.width(),
+                active_frame.height(),
+                frame_pts
+            );
+        }
+        self.output
+            .push(active_frame, pts, decoded_at, control, options)?;
+        Ok(true)
+    }
+}
+
 pub(super) fn decode(
     mut input: av::format::context::Input,
     options: &PlaybackOptions,
@@ -201,26 +418,7 @@ pub(super) fn decode(
         raw_parameters.height,
         raw_parameters.extradata_size
     );
-    let (mut decoder, mut vaapi_attached) = if options.hw_decode {
-        match open_video_decoder(&parameters, true) {
-            Ok(pair) => pair,
-            Err(vaapi_err) => {
-                tracing::warn!(
-                    "[media={:p}] VA-API video decoder open failed ({vaapi_err:#}); falling back to software decoder",
-                    Arc::as_ptr(control)
-                );
-                open_video_decoder(&parameters, false).context("open software video decoder")?
-            }
-        }
-    } else {
-        open_video_decoder(&parameters, false).context("open software video decoder")?
-    };
-    tracing::info!(
-        "[media={:p}] video_decoder={:p} vaapi_attached={vaapi_attached:?}",
-        Arc::as_ptr(control),
-        unsafe { decoder.as_ptr() }
-    );
-    let mut output = VideoOutput::default();
+    let mut video_pipe = VideoPipeline::open(parameters, video_base, options.hw_decode, control)?;
     let audio = if options.audio {
         input
             .streams()
@@ -253,9 +451,6 @@ pub(super) fn decode(
         handle: audio_thread,
     };
     let mut packet = av::Packet::empty();
-    let mut frame = av::frame::Video::empty();
-    let mut sw_frame = av::frame::Video::empty();
-    let mut first_video_frame = true;
     while !control.stopped.load(Ordering::Acquire) {
         let eof = match packet.read(&mut input) {
             Ok(()) => false,
@@ -263,152 +458,7 @@ pub(super) fn decode(
             Err(e) => return Err(e).context("demux read_packet"),
         };
         if eof || packet.stream() == video_index {
-            let mut retried_sw = false;
-            'packet: loop {
-                let accepted = match send_decoder_packet(&mut decoder, (!eof).then_some(&packet)) {
-                    Ok(accepted) => accepted,
-                    Err(av::Error::InvalidData) if !eof => {
-                        control.recover_video("video decoder rejected compressed data");
-                        true
-                    }
-                    Err(error) if vaapi_attached.is_some() => {
-                        decoder = fallback_to_software_decoder(
-                            &parameters,
-                            control,
-                            &mut vaapi_attached,
-                            &mut first_video_frame,
-                            "send_packet",
-                            error,
-                        )?;
-                        if !eof && !retried_sw {
-                            retried_sw = true;
-                            continue 'packet;
-                        }
-                        break 'packet;
-                    }
-                    Err(error) => return Err(error).context("video send_packet"),
-                };
-                let mut received = 0;
-                loop {
-                    match decoder.receive_frame(&mut frame) {
-                        Ok(()) => {}
-                        Err(av::Error::Eof) => break,
-                        Err(av::Error::Other { errno }) if errno == libc::EAGAIN => break,
-                        Err(av::Error::InvalidData) if !eof => {
-                            control.recover_video("video decoder rejected compressed data");
-                            received += 1;
-                            continue;
-                        }
-                        Err(error) if vaapi_attached.is_some() => {
-                            decoder = fallback_to_software_decoder(
-                                &parameters,
-                                control,
-                                &mut vaapi_attached,
-                                &mut first_video_frame,
-                                "receive_frame",
-                                error,
-                            )?;
-                            if !eof && !retried_sw {
-                                retried_sw = true;
-                                continue 'packet;
-                            }
-                            break 'packet;
-                        }
-                        Err(error) => return Err(error).context("video receive_frame"),
-                    }
-                    let decoded_at = Instant::now();
-                    let pts = frame
-                        .timestamp()
-                        .or_else(|| frame.pts())
-                        .map(|p| p as f64 * video_base);
-                    let is_key = frame.is_key();
-                    let frame_pts = frame.pts();
-
-                    let (active_frame, used_hw) = if frame.format() == av::format::Pixel::VAAPI {
-                        let transfer_rc = unsafe {
-                            av::ffi::av_frame_unref(sw_frame.as_mut_ptr());
-                            let rc = av::ffi::av_hwframe_transfer_data(
-                                sw_frame.as_mut_ptr(),
-                                frame.as_ptr(),
-                                0,
-                            );
-                            if rc == 0 {
-                                let _ = av::ffi::av_frame_copy_props(
-                                    sw_frame.as_mut_ptr(),
-                                    frame.as_ptr(),
-                                );
-                            }
-                            rc
-                        };
-                        if transfer_rc != 0 {
-                            if vaapi_attached.is_some() {
-                                decoder = fallback_to_software_decoder(
-                                    &parameters,
-                                    control,
-                                    &mut vaapi_attached,
-                                    &mut first_video_frame,
-                                    "av_hwframe_transfer_data",
-                                    format!("error code {transfer_rc}"),
-                                )?;
-                                if !eof && !retried_sw {
-                                    retried_sw = true;
-                                    continue 'packet;
-                                }
-                                break 'packet;
-                            }
-                            anyhow::bail!("VA-API hwframe transfer failed: {transfer_rc}");
-                        }
-                        (&sw_frame, true)
-                    } else {
-                        (&frame, false)
-                    };
-
-                    if first_video_frame {
-                        first_video_frame = false;
-                        control.shared.lock().unwrap().stats.hw_decoder =
-                            used_hw.then(|| "VA-API".to_owned());
-                        tracing::info!(
-                            "[media={:p}] first decoded video: {}x{} fmt={:?} hw={} pts={pts:?}",
-                            Arc::as_ptr(control),
-                            active_frame.width(),
-                            active_frame.height(),
-                            active_frame.format(),
-                            used_hw,
-                        );
-                    }
-                    received += 1;
-                    let is_corrupt = unsafe {
-                        let raw = &*active_frame.as_ptr();
-                        (raw.flags & av::ffi::AV_FRAME_FLAG_CORRUPT) != 0
-                            || raw.decode_error_flags != 0
-                    };
-                    if is_corrupt {
-                        control.recover_video("decoded video frame flagged corrupt");
-                        if !is_key {
-                            continue;
-                        }
-                    } else if is_key && control.recovering_video.swap(false, Ordering::AcqRel) {
-                        control
-                            .shared
-                            .lock()
-                            .unwrap()
-                            .stats
-                            .waiting_for_video_keyframe = false;
-                        tracing::info!(
-                            "[media={:p}] video keyframe decoded: {}x{} pts={:?}",
-                            Arc::as_ptr(control),
-                            active_frame.width(),
-                            active_frame.height(),
-                            frame_pts
-                        );
-                    }
-                    output.push(active_frame, pts, decoded_at, control, options)?;
-                }
-                if accepted {
-                    break;
-                }
-                ensure!(received > 0, "Video decoder returned EAGAIN without output");
-            }
+            video_pipe.decode_packet((!eof).then_some(&packet), options, control)?;
         }
         if (eof
             || audio

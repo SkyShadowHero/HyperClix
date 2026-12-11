@@ -120,10 +120,10 @@ impl HyperClixDaemon {
     async fn connect_ble_to_p2p(
         &self,
         ble_address: &str,
-        wifi_iface: &str,
         device_name: &str,
+        wifi_iface: &str,
     ) -> fdo::Result<String> {
-        self.handle_connect_ble_to_p2p(ble_address, wifi_iface, device_name)
+        self.handle_connect_ble_to_p2p(ble_address, device_name, wifi_iface)
             .await
     }
 
@@ -131,10 +131,10 @@ impl HyperClixDaemon {
         &self,
         ble_address: &str,
         local_ip: &str,
-        wifi_iface: &str,
         device_name: &str,
+        wifi_iface: &str,
     ) -> fdo::Result<String> {
-        self.handle_connect_ble_smart(ble_address, local_ip, wifi_iface, device_name)
+        self.handle_connect_ble_smart(ble_address, local_ip, device_name, wifi_iface)
             .await
     }
 
@@ -333,4 +333,100 @@ impl HyperClixDaemon {
 
     #[zbus(signal)]
     pub(crate) async fn error_occurred(em: &SignalEmitter<'_>, message: &str) -> zbus::Result<()>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::DaemonState;
+    use std::{
+        collections::{BTreeMap, BTreeSet},
+        sync::Arc,
+    };
+    use tokio::{net::UnixStream, sync::Mutex};
+    use zbus::object_server::Interface;
+
+    fn extract_attr<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+        let marker = format!("{key}=\"");
+        let start = line.find(&marker)? + marker.len();
+        let rest = &line[start..];
+        let end = rest.find('"')?;
+        Some(&rest[..end])
+    }
+
+    fn parse_introspection_xml(xml: &str) -> (BTreeMap<String, usize>, BTreeSet<String>) {
+        let mut methods = BTreeMap::new();
+        let mut signals = BTreeSet::new();
+        let mut current_method: Option<(String, usize)> = None;
+        for line in xml.lines().map(str::trim) {
+            if line.starts_with("<method ")
+                && let Some(name) = extract_attr(line, "name")
+            {
+                if line.ends_with("/>") {
+                    methods.insert(name.to_owned(), 0);
+                } else {
+                    current_method = Some((name.to_owned(), 0));
+                }
+            } else if line.starts_with("</method>") {
+                if let Some((name, in_args)) = current_method.take() {
+                    methods.insert(name, in_args);
+                }
+            } else if line.starts_with("<arg ")
+                && let Some((_, in_args)) = current_method.as_mut()
+                && extract_attr(line, "direction") != Some("out")
+            {
+                *in_args += 1;
+            } else if line.starts_with("<signal ")
+                && let Some(name) = extract_attr(line, "name")
+            {
+                signals.insert(name.to_owned());
+            }
+        }
+        (methods, signals)
+    }
+
+    #[tokio::test]
+    async fn dbus_interface_matches_ipc_client_contract() {
+        let (server_sock, client_sock) = UnixStream::pair().unwrap();
+        let guid = zbus::Guid::generate();
+        let (server_res, client_res) = tokio::join!(
+            zbus::connection::Builder::unix_stream(server_sock)
+                .server(guid)
+                .unwrap()
+                .p2p()
+                .build(),
+            zbus::connection::Builder::unix_stream(client_sock)
+                .p2p()
+                .build(),
+        );
+        let _server_conn = server_res.unwrap();
+        let client_conn = client_res.unwrap();
+        let (state, _shutdown) = DaemonState::new(None);
+        let daemon = HyperClixDaemon {
+            state: Arc::new(Mutex::new(state)),
+            bus: client_conn,
+        };
+
+        let mut xml = String::new();
+        daemon.introspect_to_writer(&mut xml, 0);
+        let (exposed_methods, exposed_signals) = parse_introspection_xml(&xml);
+
+        let expected_methods: BTreeMap<String, usize> = hyperclix_ipc::DAEMON_RPC_CONTRACT
+            .iter()
+            .map(|(name, arity)| ((*name).to_owned(), *arity))
+            .collect();
+        assert_eq!(
+            exposed_methods, expected_methods,
+            "HyperClixDaemon D-Bus methods/arities drifted from DaemonClient"
+        );
+
+        let expected_signals: BTreeSet<String> = hyperclix_ipc::signals::ALL
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+        assert_eq!(
+            exposed_signals, expected_signals,
+            "HyperClixDaemon D-Bus signals drifted from hyperclix_ipc::signals"
+        );
+    }
 }

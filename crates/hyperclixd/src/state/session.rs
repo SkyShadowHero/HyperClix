@@ -1,11 +1,13 @@
 //! Session lifecycle, MiShare receive loop, and resource teardown.
 
-use super::{DaemonState, HyperClixDaemon, ReceiveSettings, SessionResources};
+use super::{ActiveSession, DaemonState, HyperClixDaemon, ReceiveSettings};
 use hyperclix_core::{
     Session, SessionEvent,
-    mishare::{MiShare, TransferEvent, TransferTask},
+    mishare::{FileInfo, MiShare, TransferEvent, TransferTask, TransferredFile},
 };
-use hyperclix_ipc::SessionSummary;
+use hyperclix_ipc::{
+    SessionSummary, TransferEventDto, TransferFileInfoDto, TransferSummaryDto, TransferredFileDto,
+};
 use std::time::Duration;
 use tokio::{
     sync::{Mutex, watch},
@@ -20,7 +22,7 @@ impl HyperClixDaemon {
         cancelled: Option<&watch::Receiver<bool>>,
         connect_seq: Option<u64>,
     ) -> anyhow::Result<SessionSummary> {
-        let prev_resources = {
+        let prev_session = {
             let mut st = self.state.lock().await;
             if is_connect_cancelled(cancelled, connect_seq, st.connect_seq) {
                 drop(st);
@@ -29,8 +31,8 @@ impl HyperClixDaemon {
             }
             st.take_session_if(None)
         };
-        if let Some(resources) = prev_resources {
-            Self::close_session_resources(resources).await;
+        if let Some(prev) = prev_session {
+            prev.close().await;
         }
 
         let rejected = {
@@ -47,10 +49,7 @@ impl HyperClixDaemon {
                     st.receive.subscribe(),
                     recv_stopped,
                 );
-                st.session = Some(session);
-                st.device_name = device_name;
-                st.receiver_stop = Some(recv_stop);
-                st.session_watcher = Some(watcher);
+                st.active = Some(ActiveSession::new(session, device_name, recv_stop, watcher));
                 None
             }
         };
@@ -169,7 +168,7 @@ impl HyperClixDaemon {
             };
         if !emitted_terminal
             && is_terminal_transfer(&final_state)
-            && let Ok(json) = serde_json::to_string(&final_state)
+            && let Ok(json) = serde_json::to_string(&transfer_event_to_dto(&final_state))
             && let Some(em) = self.emitter()
         {
             let _ = HyperClixDaemon::transfer_event(&em, &json).await;
@@ -201,7 +200,7 @@ impl HyperClixDaemon {
                 match t_events.recv().await {
                     Ok(ev) => {
                         let terminal = is_terminal_transfer(&ev);
-                        if let Ok(json) = serde_json::to_string(&ev)
+                        if let Ok(json) = serde_json::to_string(&transfer_event_to_dto(&ev))
                             && let Some(em) = daemon.emitter()
                         {
                             let _ = HyperClixDaemon::transfer_event(&em, &json).await;
@@ -221,49 +220,11 @@ impl HyperClixDaemon {
         state: &Mutex<DaemonState>,
         expected_id: Option<u64>,
     ) -> bool {
-        let Some(resources) = state.lock().await.take_session_if(expected_id) else {
+        let Some(active) = state.lock().await.take_session_if(expected_id) else {
             return false;
         };
-        Self::close_session_resources(resources).await;
+        active.close().await;
         true
-    }
-
-    async fn close_session_resources(resources: SessionResources) {
-        let SessionResources {
-            session,
-            clipboard,
-            clipboard_bridge,
-            relay,
-            screens,
-            cameras,
-        } = resources;
-        if let Some(bridge) = clipboard_bridge {
-            bridge.stop().await;
-        }
-        for (_, mut active) in screens {
-            active.audio_task.abort();
-            active.watcher_task.abort();
-            if let Some(bridge) = active.bridge.take() {
-                let _ = bridge.close().await;
-            }
-            let _ = active.screen.close().await;
-        }
-        for (_, mut active) in cameras {
-            active.watcher_task.abort();
-            if let Some(bridge) = active.bridge.take() {
-                let _ = bridge.close().await;
-            }
-            let _ = active.preview.close().await;
-        }
-        if let Some(clip) = clipboard {
-            let _ = clip.close().await;
-        }
-        if let Some(relay) = relay {
-            relay.close().await;
-        }
-        if let Some(session) = session {
-            let _ = session.close().await;
-        }
     }
 
     pub(crate) async fn teardown_session_if(&self, expected_id: Option<u64>) {
@@ -279,6 +240,54 @@ fn is_connect_cancelled(
     current_seq: u64,
 ) -> bool {
     cancelled.is_some_and(|c| *c.borrow()) || connect_seq.is_some_and(|seq| current_seq != seq)
+}
+
+pub(crate) fn transfer_event_to_dto(ev: &TransferEvent) -> TransferEventDto {
+    let map_info = |info: &FileInfo| TransferFileInfoDto {
+        name: info.name.clone(),
+        size: info.size,
+        id: info.id.clone(),
+        hash: info.hash.clone(),
+        mime_type: info.mime_type.clone(),
+    };
+    let map_file = |file: &TransferredFile| TransferredFileDto {
+        info: map_info(&file.info),
+        path: file.path.display().to_string(),
+    };
+    match ev {
+        TransferEvent::Preparing => TransferEventDto::Preparing,
+        TransferEvent::WaitingForIncoming => TransferEventDto::WaitingForIncoming,
+        TransferEvent::WaitingForPhone => TransferEventDto::WaitingForPhone,
+        TransferEvent::Offer(files) => TransferEventDto::Offer {
+            files: files.iter().map(map_info).collect(),
+        },
+        TransferEvent::Progress {
+            filename,
+            transferred,
+            total,
+            file_index,
+            file_count,
+        } => TransferEventDto::Progress {
+            filename: filename.clone(),
+            transferred: *transferred,
+            total: *total,
+            file_index: *file_index,
+            file_count: *file_count,
+        },
+        TransferEvent::FileComplete(file) => TransferEventDto::FileComplete {
+            file: map_file(file),
+        },
+        TransferEvent::Complete(summary) => TransferEventDto::Complete {
+            summary: TransferSummaryDto {
+                files: summary.files.iter().map(map_file).collect(),
+                bytes: summary.bytes,
+            },
+        },
+        TransferEvent::Cancelled => TransferEventDto::Cancelled,
+        TransferEvent::Failed(error) => TransferEventDto::Failed {
+            error: error.clone(),
+        },
+    }
 }
 
 fn is_terminal_transfer(ev: &TransferEvent) -> bool {

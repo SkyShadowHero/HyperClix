@@ -1,6 +1,7 @@
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { FolderOpen, Upload } from 'lucide-react';
 import type { ClipboardHistoryEntry } from '../../lib/api';
+import { SettingToggleRow } from '../../components/SettingToggleRow';
 import { useI18n } from '../../lib/i18n';
 
 interface QuickFeatureCardsProps {
@@ -64,15 +65,13 @@ export function QuickFeatureCards({
       </div>
 
       <div className="ln-card p-4 flex flex-col justify-between gap-3">
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-medium">{t('dashboard.clipboardSync')}</span>
-          <button
-            type="button"
-            data-on={clipboardEnabled}
-            onClick={() => onToggleClipboard(!clipboardEnabled)}
-            className="ln-switch"
-          />
-        </div>
+        <SettingToggleRow
+          className=""
+          titleClassName="text-xs font-medium"
+          title={t('dashboard.clipboardSync')}
+          checked={clipboardEnabled}
+          onToggle={() => onToggleClipboard(!clipboardEnabled)}
+        />
 
         <div className="ln-sub p-3 space-y-1.5 flex-1 flex flex-col justify-center">
           {latestClipboard ? (

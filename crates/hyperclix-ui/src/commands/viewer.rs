@@ -2,7 +2,7 @@
 
 use super::{UiState, err_str, normalize_app_size};
 use crate::{config, keymap, video_server::ViewerBootstrap, viewer};
-use hyperclix_ipc::{ScreenInputDto, ScreenStreamMeta};
+use hyperclix_ipc::{ScreenInputDto, ScreenStreamMeta, events, stream_hints};
 use hyperclix_media::{MediaPlayer, PlaybackOptions};
 use std::path::PathBuf;
 use tauri::{AppHandle, Emitter, State};
@@ -17,7 +17,7 @@ async fn launch_screen_viewer(
     let cfg = state.config.lock().await.clone();
     let player = MediaPlayer::play_fd(
         stream,
-        "desktop.ts",
+        stream_hints::DESKTOP_TS,
         PlaybackOptions {
             audio: cfg.audio_enabled,
             audio_device: cfg.audio_device,
@@ -102,10 +102,10 @@ pub(crate) async fn open_camera_viewer(
         .open_camera(camera_id, width, height)
         .await
         .map_err(err_str)?;
-    let hint: &'static str = if meta.hint == "camera.hevc" {
-        "camera.hevc"
+    let hint: &'static str = if meta.hint == stream_hints::CAMERA_HEVC {
+        stream_hints::CAMERA_HEVC
     } else {
-        "camera.h264"
+        stream_hints::CAMERA_H264
     };
     let v4l2_device =
         (use_v4l2 && !v4l2_path.trim().is_empty()).then(|| PathBuf::from(v4l2_path.trim()));
@@ -294,7 +294,7 @@ pub(crate) async fn resize_app_screen(
             }
         };
         if let Some(cfg) = updated {
-            let _ = app.emit("config://updated", &cfg);
+            let _ = app.emit(events::CONFIG_UPDATED, &cfg);
         }
     }
     Ok(())

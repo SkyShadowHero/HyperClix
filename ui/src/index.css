@@ -10,6 +10,8 @@
 [data-theme="dark"] {
   color-scheme: dark;
   --hc-shell: #08090a;
+  --hc-shell-rgb: 8, 9, 10;
+  --hc-shell-bg: rgba(8, 9, 10, 1);
   --hc-inset: #0f1011;
   --hc-card: #141516;
   --hc-card-hover: #191a1c;
@@ -41,6 +43,8 @@
 [data-theme="light"] {
   color-scheme: light;
   --hc-shell: #f4f4f5;
+  --hc-shell-rgb: 244, 244, 245;
+  --hc-shell-bg: rgba(244, 244, 245, 1);
   --hc-inset: #ffffff;
   --hc-card: #ffffff;
   --hc-card-hover: #f7f7f8;
@@ -69,6 +73,16 @@
   --hc-btn-sec-shadow: 0 1px 1.5px rgba(0, 0, 0, 0.045), inset 0 1px 0 rgba(255, 255, 255, 0.9);
 }
 
+html[data-background-blur="true"] {
+  --hc-shell-bg: rgba(var(--hc-shell-rgb), 0.85);
+}
+
+/* The root container paints `--hc-shell-bg` in both opaque and translucent
+   modes, so the sidebar stays transparent to avoid double-layering alpha. */
+.ln-sidebar {
+  background: transparent;
+}
+
 * {
   box-sizing: border-box;
 }
@@ -81,7 +95,7 @@ body,
   margin: 0;
   padding: 0;
   overflow: hidden;
-  background: var(--hc-shell);
+  background: transparent;
   color: var(--hc-text);
   font-family: "Inter Variable", "Inter", "Noto Sans CJK SC", "PingFang SC", system-ui, -apple-system, sans-serif;
   font-feature-settings: "cv01", "ss03";

@@ -84,8 +84,10 @@ async fn stale_teardown_session_if_does_not_clobber_newer_session() {
     {
         let mut st = state.lock().await;
         st.session_id = 2;
-        st.receiver_stop = Some(stop_tx);
-        st.session_watcher = Some(watcher.abort_handle());
+        st.active = Some(ActiveSession::detached_for_test(
+            stop_tx,
+            watcher.abort_handle(),
+        ));
     }
 
     // Stale disconnect from session 1 must NOT touch session 2's resources.
@@ -96,8 +98,9 @@ async fn stale_teardown_session_if_does_not_clobber_newer_session() {
     {
         let st = state.lock().await;
         assert_eq!(st.session_id, 2);
+        let active = st.active.as_ref().expect("stale teardown must preserve active session");
         assert!(
-            st.receiver_stop.is_some(),
+            active.receiver_stop.is_some(),
             "stale teardown must preserve receiver_stop"
         );
         assert!(
@@ -105,7 +108,7 @@ async fn stale_teardown_session_if_does_not_clobber_newer_session() {
             "stale teardown must not signal receiver_stop"
         );
         assert!(
-            st.session_watcher.is_some(),
+            active.session_watcher.is_some(),
             "stale teardown must preserve session_watcher"
         );
     }
@@ -119,9 +122,8 @@ async fn stale_teardown_session_if_does_not_clobber_newer_session() {
     {
         let st = state.lock().await;
         assert_eq!(st.session_id, 3);
-        assert!(st.receiver_stop.is_none());
+        assert!(st.active.is_none());
         assert!(*stop_rx.borrow());
-        assert!(st.session_watcher.is_none());
     }
     let _ = watcher.await;
 

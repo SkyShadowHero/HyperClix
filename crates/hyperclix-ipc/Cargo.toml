@@ -6,6 +6,9 @@ rust-version.workspace = true
 license.workspace = true
 description = "HyperClix xyz.zeroform.HyperClix D-Bus identifiers, DTOs and Session D-Bus client"
 
+[features]
+ts-export = ["dep:ts-rs"]
+
 [dependencies]
 anyhow.workspace = true
 directories.workspace = true
@@ -15,6 +18,7 @@ shellexpand.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+ts-rs = { workspace = true, optional = true }
 zbus.workspace = true
 
 [lints]

@@ -1,15 +1,18 @@
 import { useEffect, useState } from 'react';
 import type { AppConfig } from '../../lib/api';
 import { Select } from '../../components/Select';
+import { Switch } from '../../components/SettingToggleRow';
 import { useI18n } from '../../lib/i18n';
 
 interface GeneralSettingsSectionProps {
   config: AppConfig;
+  backgroundBlurSupported: boolean | null;
   onSaveConfig: (next: AppConfig) => void;
 }
 
 export function GeneralSettingsSection({
   config,
+  backgroundBlurSupported,
   onSaveConfig,
 }: GeneralSettingsSectionProps) {
   const { t, availableLocales } = useI18n();
@@ -71,6 +74,29 @@ export function GeneralSettingsSection({
             ]}
           />
         </div>
+      </div>
+
+      {/* Background blur */}
+      <div className="ln-card p-3.5 flex items-center justify-between gap-4">
+        <div>
+          <div className="font-medium">{t('settings.backgroundBlur')}</div>
+          <div className="text-[11px]" style={{ color: 'var(--hc-text-subtle)' }}>
+            {t('settings.backgroundBlurHint')}
+          </div>
+          {backgroundBlurSupported === false && (
+            <div className="text-[11px]" style={{ color: 'var(--hc-warning)' }}>
+              {t('settings.backgroundBlurUnsupported')}
+            </div>
+          )}
+        </div>
+        <Switch
+          checked={config.background_blur && backgroundBlurSupported === true}
+          disabled={backgroundBlurSupported !== true}
+          ariaLabel={t('settings.backgroundBlur')}
+          onToggle={() =>
+            onSaveConfig({ ...config, background_blur: !config.background_blur })
+          }
+        />
       </div>
 
       {/* Device Name */}

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { FileText, Send } from 'lucide-react';
 import type { ClipboardHistoryEntry, SessionSummary } from '../lib/api';
 import { WindowControls } from '../components/WindowControls';
+import { Switch } from '../components/SettingToggleRow';
 import { useI18n } from '../lib/i18n';
 
 interface ClipboardViewProps {
@@ -36,12 +37,11 @@ export function ClipboardView({
       >
         <div className="flex items-center gap-3">
           <span className="text-[13px] font-medium tracking-[-0.015em]">{t('nav.clipboard')}</span>
-          <button
-            type="button"
+          <Switch
+            checked={session.clipboard_enabled}
             disabled={!session.connected}
-            data-on={session.clipboard_enabled}
-            onClick={() => onToggle(!session.clipboard_enabled)}
-            className="ln-switch"
+            ariaLabel={t('nav.clipboard')}
+            onToggle={() => onToggle(!session.clipboard_enabled)}
           />
         </div>
         <WindowControls />

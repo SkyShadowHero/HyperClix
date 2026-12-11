@@ -1,4 +1,5 @@
 import type { AppConfig } from '../../lib/api';
+import { SettingToggleRow } from '../../components/SettingToggleRow';
 import { useI18n } from '../../lib/i18n';
 
 interface AutomationStepProps {
@@ -8,51 +9,29 @@ interface AutomationStepProps {
 
 export function AutomationStep({ config, onConfigChange }: AutomationStepProps) {
   const { t } = useI18n();
+  const toggle = (key: 'auto_enable_relay' | 'auto_enable_clipboard' | 'auto_open_phone_mirror') =>
+    void onConfigChange({ ...config, [key]: !config[key] });
 
   return (
     <div className="space-y-3 text-xs">
-      <div className="ln-card p-3.5 flex items-center justify-between">
-        <span className="font-medium">{t('settings.autoRelay')}</span>
-        <button
-          type="button"
-          data-on={config.auto_enable_relay}
-          onClick={() =>
-            void onConfigChange({
-              ...config,
-              auto_enable_relay: !config.auto_enable_relay,
-            })
-          }
-          className="ln-switch"
-        />
-      </div>
-      <div className="ln-card p-3.5 flex items-center justify-between">
-        <span className="font-medium">{t('settings.autoClipboard')}</span>
-        <button
-          type="button"
-          data-on={config.auto_enable_clipboard}
-          onClick={() =>
-            void onConfigChange({
-              ...config,
-              auto_enable_clipboard: !config.auto_enable_clipboard,
-            })
-          }
-          className="ln-switch"
-        />
-      </div>
-      <div className="ln-card p-3.5 flex items-center justify-between">
-        <span className="font-medium">{t('settings.autoMirror')}</span>
-        <button
-          type="button"
-          data-on={config.auto_open_phone_mirror}
-          onClick={() =>
-            void onConfigChange({
-              ...config,
-              auto_open_phone_mirror: !config.auto_open_phone_mirror,
-            })
-          }
-          className="ln-switch"
-        />
-      </div>
+      <SettingToggleRow
+        className="ln-card p-3.5"
+        title={t('settings.autoRelay')}
+        checked={config.auto_enable_relay}
+        onToggle={() => toggle('auto_enable_relay')}
+      />
+      <SettingToggleRow
+        className="ln-card p-3.5"
+        title={t('settings.autoClipboard')}
+        checked={config.auto_enable_clipboard}
+        onToggle={() => toggle('auto_enable_clipboard')}
+      />
+      <SettingToggleRow
+        className="ln-card p-3.5"
+        title={t('settings.autoMirror')}
+        checked={config.auto_open_phone_mirror}
+        onToggle={() => toggle('auto_open_phone_mirror')}
+      />
     </div>
   );
 }

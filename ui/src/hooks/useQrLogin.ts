@@ -2,13 +2,15 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import {
   api,
+  type DeviceProfileId,
   type FullEnvCheck,
+  type LoginFinishedPayload,
   type QrLoginUiInfo,
   type ServiceRegion,
 } from '../lib/api';
 import { useI18n } from '../lib/i18n';
 
-export type QrProfile = 'pc' | 'other-pc';
+export type QrProfile = DeviceProfileId;
 
 export interface UseQrLoginOptions {
   active: boolean;
@@ -125,7 +127,7 @@ export function useQrLogin({
     if (!active) return;
     let disposed = false;
     let unlisten: (() => void) | null = null;
-    void listen<{ ok: boolean; message: string }>('daemon://login-finished', (e) => {
+    void listen<LoginFinishedPayload>('daemon://login-finished', (e) => {
       if (disposed || !e.payload.ok) return;
       finishedRef.current = true;
       setQr(null);

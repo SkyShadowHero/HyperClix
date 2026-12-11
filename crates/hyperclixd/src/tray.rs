@@ -1,7 +1,7 @@
 //! Pure-Rust D-Bus `StatusNotifierItem` system tray hosted inside `hyperclixd`.
 //! Keeps quick status & controls available even when `hyperclix-ui` is closed.
 use crate::{i18n, state::HyperClixDaemon};
-use hyperclix_ipc::{SessionSummary, process};
+use hyperclix_ipc::{SessionSummary, actions, process};
 use ksni::{
     Category, Icon, MenuItem, Status, ToolTip, Tray, TrayMethods,
     menu::{CheckmarkItem, StandardItem},
@@ -103,7 +103,7 @@ impl Tray for HyperClixTray {
     }
 
     fn activate(&mut self, _x: i32, _y: i32) {
-        self.spawn_ui("show");
+        self.spawn_ui(actions::SHOW);
     }
 
     fn menu(&self) -> Vec<MenuItem<Self>> {
@@ -137,13 +137,13 @@ impl Tray for HyperClixTray {
             MenuItem::Separator,
             MenuItem::Standard(StandardItem {
                 label: self.t("tray.openApp").into(),
-                activate: Box::new(|this: &mut Self| this.spawn_ui("show")),
+                activate: Box::new(|this: &mut Self| this.spawn_ui(actions::SHOW)),
                 ..Default::default()
             }),
             MenuItem::Standard(StandardItem {
                 label: self.t("tray.mirrorScreen").into(),
                 enabled: connected,
-                activate: Box::new(|this: &mut Self| this.spawn_ui("open_desktop")),
+                activate: Box::new(|this: &mut Self| this.spawn_ui(actions::OPEN_DESKTOP)),
                 ..Default::default()
             }),
             MenuItem::Checkmark(CheckmarkItem {

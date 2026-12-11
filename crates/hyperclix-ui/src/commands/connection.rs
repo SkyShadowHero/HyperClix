@@ -106,12 +106,12 @@ pub(crate) async fn connect_ble_to_lan(
 pub(crate) async fn connect_ble_to_p2p(
     state: State<'_, UiState>,
     ble_address: String,
-    wifi_iface: String,
     device_name: String,
+    wifi_iface: String,
 ) -> Result<SessionSummary, String> {
     finish_connect(&state, |client| async move {
         client
-            .connect_ble_to_p2p(&ble_address, &wifi_iface, &device_name)
+            .connect_ble_to_p2p(&ble_address, &device_name, &wifi_iface)
             .await
     })
     .await
@@ -122,12 +122,12 @@ pub(crate) async fn connect_ble_smart(
     state: State<'_, UiState>,
     ble_address: String,
     local_ip: String,
-    wifi_iface: String,
     device_name: String,
+    wifi_iface: String,
 ) -> Result<SessionSummary, String> {
     finish_connect(&state, |client| async move {
         client
-            .connect_ble_smart(&ble_address, &local_ip, &wifi_iface, &device_name)
+            .connect_ble_smart(&ble_address, &local_ip, &device_name, &wifi_iface)
             .await
     })
     .await
