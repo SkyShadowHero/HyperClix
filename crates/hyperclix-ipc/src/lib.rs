@@ -27,6 +27,8 @@ pub mod stream_hints {
 /// Session D-Bus signal names emitted by `hyperclixd` on `DAEMON_INTERFACE`.
 pub mod signals {
     pub const SESSION_STATE_CHANGED: &str = "SessionStateChanged";
+    /// Emitted when the set of connected devices or the selection changes.
+    pub const SESSIONS_CHANGED: &str = "SessionsChanged";
     pub const LOGS_EMITTED: &str = "LogsEmitted";
     pub const LOGIN_FINISHED: &str = "LoginFinished";
     pub const CLIPBOARD_CONTENT_RECEIVED: &str = "ClipboardContentReceived";
@@ -40,6 +42,7 @@ pub mod signals {
 
     pub const ALL: &[&str] = &[
         SESSION_STATE_CHANGED,
+        SESSIONS_CHANGED,
         LOGS_EMITTED,
         LOGIN_FINISHED,
         CLIPBOARD_CONTENT_RECEIVED,
@@ -56,6 +59,8 @@ pub mod signals {
 /// Tauri frontend event channel names emitted by `hyperclix-ui`.
 pub mod events {
     pub const SESSION_STATE: &str = "daemon://session-state";
+    /// Full connected-device list; payload is `DeviceSession[]`.
+    pub const SESSIONS: &str = "daemon://sessions";
     pub const CLIPBOARD_CONTENT: &str = "daemon://clipboard-content";
     pub const CLIPBOARD_HISTORY: &str = "daemon://clipboard-history";
     pub const TRANSFER: &str = "daemon://transfer";
@@ -165,6 +170,22 @@ impl SessionSummary {
             relay_enabled: false,
         }
     }
+}
+
+/// One concurrently connected device shown in the UI device list.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+pub struct DeviceSession {
+    /// Daemon-local session id; stable for the lifetime of the connection.
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
+    pub id: u64,
+    /// `true` for the device whose feature views are currently active.
+    pub selected: bool,
+    /// Peer device name as announced by the phone during the handshake, falling
+    /// back to its short key id when the phone reports no name.
+    #[cfg_attr(feature = "ts-export", ts(type = "string"))]
+    pub device_name: String,
+    pub session: SessionSummary,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -16,9 +16,10 @@ viewer_right_click_back: boolean,
  */
 viewer_volume_bp: number, 
 /**
- * Last successfully connected phone for one-click reconnect (cleared automatically if reconnect fails).
+ * Phones remembered for one-click / startup reconnect, most recent first.
+ * Legacy configs stored a single `last_device` object; both shapes are read.
  */
-last_device: LastDeviceConfig | null, 
+last_devices: Array<LastDeviceConfig>, 
 /**
  * Last user-resized canvas dimensions per Android package (`package -> (width, height)`).
  */

@@ -20,6 +20,21 @@ pub(crate) struct LastDeviceConfig {
     pub account_id: String,
 }
 
+impl LastDeviceConfig {
+    /// True when both records describe the same phone: a shared Bluetooth
+    /// address or a shared LAN address is enough.
+    fn same_phone(&self, other: &Self) -> bool {
+        let shared = |a: &Option<String>, b: &Option<String>| {
+            matches!((a.as_deref(), b.as_deref()), (Some(x), Some(y)) if !x.is_empty() && x == y)
+        };
+        shared(&self.ble_address, &other.ble_address) || shared(&self.lan_ip, &other.lan_ip)
+    }
+}
+
+/// Upper bound on remembered phones so the reconnect list (and the config file)
+/// cannot grow without limit.
+const MAX_REMEMBERED_DEVICES: usize = 8;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[serde(default)]
@@ -46,8 +61,10 @@ pub(crate) struct AppConfig {
     pub viewer_right_click_back: bool,
     /// Preferred non-zero viewer playback gain (`1000..=10000`) restored on unmute (new windows always start muted at 0).
     pub viewer_volume_bp: u32,
-    /// Last successfully connected phone for one-click reconnect (cleared automatically if reconnect fails).
-    pub last_device: Option<LastDeviceConfig>,
+    /// Phones remembered for one-click / startup reconnect, most recent first.
+    /// Legacy configs stored a single `last_device` object; both shapes are read.
+    #[serde(default, alias = "last_device", deserialize_with = "deserialize_last_devices")]
+    pub last_devices: Vec<LastDeviceConfig>,
     /// Last user-resized canvas dimensions per Android package (`package -> (width, height)`).
     #[cfg_attr(feature = "ts-export", ts(type = "Record<string, [number, number]>"))]
     pub app_window_sizes: BTreeMap<String, (u32, u32)>,
@@ -73,7 +90,7 @@ impl Default for AppConfig {
             v4l2_device: "/dev/video10".into(),
             viewer_right_click_back: false,
             viewer_volume_bp: 5000,
-            last_device: None,
+            last_devices: Vec::new(),
             app_window_sizes: BTreeMap::new(),
         }
     }
@@ -88,6 +105,43 @@ impl AppConfig {
             ..self.daemon
         }
     }
+
+    /// Record a successful connection, moving an already-known phone to the
+    /// front instead of appending a duplicate.
+    pub(crate) fn remember_device(&mut self, device: LastDeviceConfig) {
+        self.last_devices.retain(|known| !known.same_phone(&device));
+        self.last_devices.insert(0, device);
+        self.last_devices.truncate(MAX_REMEMBERED_DEVICES);
+    }
+
+    /// Drop one remembered phone (matched by LAN or Bluetooth address).
+    pub(crate) fn forget_device(&mut self, device: &LastDeviceConfig) {
+        self.last_devices.retain(|known| !known.same_phone(device));
+    }
+
+    pub(crate) fn forget_all_devices(&mut self) {
+        self.last_devices.clear();
+    }
+}
+
+/// Accept either the legacy single-object `last_device` or the newer
+/// `last_devices` array so existing configs keep working.
+fn deserialize_last_devices<'de, D>(deserializer: D) -> Result<Vec<LastDeviceConfig>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        One(Box<LastDeviceConfig>),
+        Many(Vec<LastDeviceConfig>),
+    }
+
+    Ok(match Option::<OneOrMany>::deserialize(deserializer)? {
+        None => Vec::new(),
+        Some(OneOrMany::One(one)) => vec![*one],
+        Some(OneOrMany::Many(many)) => many,
+    })
 }
 
 fn default_hostname() -> String {
@@ -151,13 +205,13 @@ mod tests {
             hw_decode_enabled: false,
             viewer_right_click_back: true,
             viewer_volume_bp: 7000,
-            last_device: Some(LastDeviceConfig {
+            last_devices: vec![LastDeviceConfig {
                 name: "Xiaomi 14".into(),
                 ble_address: Some("AA:BB:CC:DD:EE:FF".into()),
                 lan_ip: Some("192.168.1.20".into()),
                 lan_port: Some(34886),
                 account_id: "pc-123".into(),
-            }),
+            }],
             ..Default::default()
         };
         cfg.app_window_sizes
@@ -166,6 +220,59 @@ mod tests {
         let loaded = load_config_from(&path);
         assert_eq!(loaded, cfg);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_single_last_device_is_read_and_remembering_dedupes() {
+        let legacy = r#"{
+            "last_device": {
+                "name": "Xiaomi 14",
+                "ble_address": "AA:BB:CC:DD:EE:FF",
+                "lan_ip": "192.168.1.20",
+                "lan_port": 34886,
+                "account_id": "pc-123"
+            }
+        }"#;
+        let mut cfg: AppConfig = serde_json::from_str(legacy).unwrap();
+        assert_eq!(cfg.last_devices.len(), 1);
+        assert_eq!(cfg.last_devices[0].name, "Xiaomi 14");
+
+        // Reconnecting the same phone updates it in place instead of adding a row.
+        cfg.remember_device(LastDeviceConfig {
+            name: "Xiaomi 14 Pro".into(),
+            ble_address: Some("AA:BB:CC:DD:EE:FF".into()),
+            lan_ip: Some("192.168.1.21".into()),
+            lan_port: Some(40000),
+            account_id: "pc-123".into(),
+        });
+        assert_eq!(cfg.last_devices.len(), 1);
+        assert_eq!(cfg.last_devices[0].name, "Xiaomi 14 Pro");
+        assert_eq!(cfg.last_devices[0].lan_ip.as_deref(), Some("192.168.1.21"));
+
+        // A different phone becomes the newest entry.
+        cfg.remember_device(LastDeviceConfig {
+            name: "Pixel 9".into(),
+            ble_address: Some("11:22:33:44:55:66".into()),
+            lan_ip: None,
+            lan_port: None,
+            account_id: "pc-123".into(),
+        });
+        assert_eq!(cfg.last_devices.len(), 2);
+        assert_eq!(cfg.last_devices[0].name, "Pixel 9");
+
+        let serialized: serde_json::Value = serde_json::to_value(&cfg).unwrap();
+        assert_eq!(serialized["last_devices"].as_array().map(Vec::len), Some(2));
+        assert!(serialized.get("last_device").is_none());
+
+        let pixel = cfg.last_devices[0].clone();
+        cfg.forget_device(&pixel);
+        assert_eq!(cfg.last_devices.len(), 1);
+        cfg.forget_all_devices();
+        assert!(cfg.last_devices.is_empty());
+
+        // An explicit null legacy value means "nothing remembered".
+        let cleared: AppConfig = serde_json::from_str(r#"{"last_device": null}"#).unwrap();
+        assert!(cleared.last_devices.is_empty());
     }
 
     #[test]

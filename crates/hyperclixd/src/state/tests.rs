@@ -83,11 +83,12 @@ async fn stale_teardown_session_if_does_not_clobber_newer_session() {
     let watcher = tokio::spawn(std::future::pending::<()>());
     {
         let mut st = state.lock().await;
-        st.session_id = 2;
-        st.active = Some(ActiveSession::detached_for_test(
-            stop_tx,
-            watcher.abort_handle(),
-        ));
+        st.session_seq = 1;
+        st.sessions.insert(
+            2,
+            ActiveSession::detached_for_test(stop_tx, watcher.abort_handle()),
+        );
+        st.selected = Some(2);
     }
 
     // Stale disconnect from session 1 must NOT touch session 2's resources.
@@ -97,8 +98,8 @@ async fn stale_teardown_session_if_does_not_clobber_newer_session() {
     );
     {
         let st = state.lock().await;
-        assert_eq!(st.session_id, 2);
-        let active = st.active.as_ref().expect("stale teardown must preserve active session");
+        assert_eq!(st.selected, Some(2));
+        let active = st.selected().expect("stale teardown must preserve active session");
         assert!(
             active.receiver_stop.is_some(),
             "stale teardown must preserve receiver_stop"
@@ -121,8 +122,9 @@ async fn stale_teardown_session_if_does_not_clobber_newer_session() {
     );
     {
         let st = state.lock().await;
-        assert_eq!(st.session_id, 3);
-        assert!(st.active.is_none());
+        assert_eq!(st.session_seq, 1, "id allocator must not advance on teardown");
+        assert!(st.selected().is_none());
+        assert!(st.sessions.is_empty());
         assert!(*stop_rx.borrow());
     }
     let _ = watcher.await;

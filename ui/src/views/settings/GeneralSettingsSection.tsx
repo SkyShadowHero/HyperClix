@@ -99,23 +99,6 @@ export function GeneralSettingsSection({
         />
       </div>
 
-      {/* Auto-connect last device */}
-      <div className="ln-card p-3.5 flex items-center justify-between gap-4">
-        <div>
-          <div className="font-medium">{t('settings.autoConnectLast')}</div>
-          <div className="text-[11px]" style={{ color: 'var(--hc-text-subtle)' }}>
-            {t('settings.autoConnectLastHint')}
-          </div>
-        </div>
-        <Switch
-          checked={config.auto_connect_last}
-          ariaLabel={t('settings.autoConnectLast')}
-          onToggle={() =>
-            onSaveConfig({ ...config, auto_connect_last: !config.auto_connect_last })
-          }
-        />
-      </div>
-
       {/* Device Name */}
       <div className="ln-card p-3.5 flex items-center justify-between gap-4">
         <span className="font-medium shrink-0">{t('settings.deviceName')}</span>

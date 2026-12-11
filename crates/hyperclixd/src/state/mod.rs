@@ -19,7 +19,8 @@ use hyperclix_core::{
     relay::RelayMonitor,
 };
 use hyperclix_ipc::{
-    ClipboardHistoryEntry, DAEMON_OBJECT_PATH, DaemonSettings, LogEntryDto, SessionSummary,
+    ClipboardHistoryEntry, DAEMON_OBJECT_PATH, DaemonSettings, DeviceSession, LogEntryDto,
+    SessionSummary,
 };
 use hyperclix_media::WfdBridge;
 use std::{
@@ -149,11 +150,32 @@ impl ActiveSession {
     }
 }
 
+fn summarise_active(active: &ActiveSession) -> SessionSummary {
+    let Some(session) = active.session.as_ref() else {
+        return SessionSummary::disconnected();
+    };
+    SessionSummary {
+        connected: true,
+        state: session.state().to_string(),
+        link_kind: session.link_kind().map(|k| format!("{k:?}")),
+        local_ip: (!session.local_ip().is_unspecified()).then(|| session.local_ip()),
+        peer_ip: (!session.peer_ip().is_unspecified()).then(|| session.peer_ip()),
+        peer_port: session.peer_port(),
+        peer_name: session.peer_display_name(),
+        clipboard_enabled: active.clipboard.is_some(),
+        relay_enabled: active.relay.is_some(),
+    }
+}
+
 pub(crate) struct DaemonState {
     pub account: Option<Account>,
     pub ble_cache: BTreeMap<String, BleDevice>,
-    pub active: Option<ActiveSession>,
-    pub session_id: u64,
+    /// Every concurrently connected device, keyed by `ActiveSession::id`.
+    pub sessions: BTreeMap<u64, ActiveSession>,
+    /// Session whose device the feature views currently operate on.
+    pub selected: Option<u64>,
+    /// Monotonic allocator for `ActiveSession::id`.
+    pub session_seq: u64,
     pub connect_cancel: Option<watch::Sender<bool>>,
     pub connect_seq: u64,
     pub receive: watch::Sender<ReceiveSettings>,
@@ -235,8 +257,9 @@ impl DaemonState {
             Self {
                 account,
                 ble_cache: BTreeMap::new(),
-                active: None,
-                session_id: 0,
+                sessions: BTreeMap::new(),
+                selected: None,
+                session_seq: 0,
                 connect_cancel: None,
                 connect_seq: 0,
                 receive,
@@ -257,21 +280,67 @@ impl DaemonState {
     }
 
     pub(crate) fn active_session(&self) -> Option<&Session> {
-        self.active.as_ref().and_then(|a| a.session.as_ref())
+        self.selected().and_then(|a| a.session.as_ref())
     }
 
-    /// Atomically detach the active session if `expected_id` is `None` or matches
-    /// `self.session_id`. Returns `None` without mutating state when no session is
-    /// active or when a stale `expected_id` does not match the current generation.
-    pub(crate) fn take_session_if(&mut self, expected_id: Option<u64>) -> Option<ActiveSession> {
-        if let Some(id) = expected_id
-            && self.session_id != id
-        {
-            return None;
+    pub(crate) fn selected(&self) -> Option<&ActiveSession> {
+        self.selected.and_then(|id| self.sessions.get(&id))
+    }
+
+    pub(crate) fn selected_mut(&mut self) -> Option<&mut ActiveSession> {
+        self.selected.and_then(|id| self.sessions.get_mut(&id))
+    }
+
+    pub(crate) fn selected_id(&self) -> Option<u64> {
+        self.selected.filter(|id| self.sessions.contains_key(id))
+    }
+
+    pub(crate) fn session_mut(&mut self, id: u64) -> Option<&mut ActiveSession> {
+        self.sessions.get_mut(&id)
+    }
+
+    /// Locate a screen stream by its (globally unique) stream id across every
+    /// connected device, so viewers keep working when the selection changes.
+    pub(crate) fn screen(&self, stream_id: &str) -> Option<&ActiveScreen> {
+        self.sessions
+            .values()
+            .find_map(|active| active.screens.get(stream_id))
+    }
+
+    /// Session that owns a transfer, resolved by transfer id.
+    pub(crate) fn transfer_owner_mut(&mut self, transfer_id: &str) -> Option<&mut ActiveSession> {
+        self.sessions
+            .values_mut()
+            .find(|active| active.transfers.contains_key(transfer_id))
+    }
+
+    /// Remove one session, re-pointing the selection when it was the selected one.
+    pub(crate) fn remove_session(&mut self, id: u64) -> Option<ActiveSession> {
+        let removed = self.sessions.remove(&id)?;
+        if self.selected == Some(id) {
+            self.selected = self.sessions.keys().next_back().copied();
         }
-        let active = self.active.take()?;
-        self.session_id = self.session_id.wrapping_add(1);
-        Some(active)
+        Some(removed)
+    }
+
+    pub(crate) fn remove_selected(&mut self) -> Option<ActiveSession> {
+        let id = self.selected_id()?;
+        self.remove_session(id)
+    }
+
+    /// Allocate the next session id without inserting a session yet.
+    pub(crate) fn next_session_id(&mut self) -> u64 {
+        self.session_seq = self.session_seq.wrapping_add(1);
+        self.session_seq
+    }
+
+    /// Atomically detach the session `expected_id` (or the selected one when
+    /// `None`). A stale id that is no longer present leaves state untouched.
+    pub(crate) fn take_session_if(&mut self, expected_id: Option<u64>) -> Option<ActiveSession> {
+        match expected_id {
+            Some(id) => self.remove_session(id),
+            None => self.remove_selected(),
+        }
     }
 }
 
@@ -412,11 +481,14 @@ impl HyperClixDaemon {
 
     pub(crate) async fn require_session_with_id(&self) -> zbus::fdo::Result<(Session, u64)> {
         let st = self.state.lock().await;
+        let id = st
+            .selected_id()
+            .ok_or_else(|| zbus::fdo::Error::Failed("not connected to phone".into()))?;
         let session = st
             .active_session()
             .cloned()
             .ok_or_else(|| zbus::fdo::Error::Failed("not connected to phone".into()))?;
-        Ok((session, st.session_id))
+        Ok((session, id))
     }
 
     pub(crate) fn emitter(&self) -> Option<SignalEmitter<'_>> {
@@ -446,32 +518,60 @@ impl HyperClixDaemon {
 
     pub(crate) async fn emit_session_state(&self) {
         let summary = self.build_session_summary().await;
+        let devices = self.build_session_list().await;
         let tray = self.state.lock().await.tray.clone();
         if let Some(tray) = tray {
             let tray_summary = summary.clone();
             tray.update(move |t| t.update_summary(tray_summary)).await;
         }
-        if let Ok(json) = serde_json::to_string(&summary)
-            && let Some(em) = self.emitter()
-        {
-            let _ = Self::session_state_changed(&em, &json).await;
+        if let Some(em) = self.emitter() {
+            if let Ok(json) = serde_json::to_string(&summary) {
+                let _ = Self::session_state_changed(&em, &json).await;
+            }
+            if let Ok(json) = serde_json::to_string(&devices) {
+                let _ = Self::sessions_changed(&em, &json).await;
+            }
         }
+    }
+
+    /// Snapshot of every connected device, with exactly one entry flagged as
+    /// `selected` (the one feature commands operate on).
+    pub(crate) async fn build_session_list(&self) -> Vec<DeviceSession> {
+        let st = self.state.lock().await;
+        let selected = st.selected_id();
+        st.sessions
+            .iter()
+            .map(|(id, active)| {
+                let session = summarise_active(active);
+                DeviceSession {
+                    id: *id,
+                    selected: selected == Some(*id),
+                    device_name: session.peer_name.clone(),
+                    session,
+                }
+            })
+            .collect()
+    }
+
+    /// Switch which connected device receives feature commands.
+    pub(crate) async fn select_session_by_id(&self, id: u64) -> bool {
+        let mut st = self.state.lock().await;
+        if !st.sessions.contains_key(&id) {
+            return false;
+        }
+        let changed = st.selected != Some(id);
+        st.selected = Some(id);
+        drop(st);
+        if changed {
+            self.emit_session_state().await;
+        }
+        true
     }
 
     pub(crate) async fn build_session_summary(&self) -> SessionSummary {
         let st = self.state.lock().await;
-        match st.active.as_ref().and_then(|a| a.session.as_ref().map(|s| (a, s))) {
-            Some((active, session)) => SessionSummary {
-                connected: true,
-                state: session.state().to_string(),
-                link_kind: session.link_kind().map(|k| format!("{k:?}")),
-                local_ip: (!session.local_ip().is_unspecified()).then(|| session.local_ip()),
-                peer_ip: (!session.peer_ip().is_unspecified()).then(|| session.peer_ip()),
-                peer_port: session.peer_port(),
-                peer_name: session.peer_short_id(),
-                clipboard_enabled: active.clipboard.is_some(),
-                relay_enabled: active.relay.is_some(),
-            },
+        match st.selected() {
+            Some(active) => summarise_active(active),
             None => SessionSummary::disconnected(),
         }
     }
