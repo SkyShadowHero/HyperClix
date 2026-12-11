@@ -174,8 +174,8 @@ daemon_rpc! {
     unit   cancel_connect() -> () => "CancelConnect";
     json   upgrade_to_p2p(wifi_iface: &str) -> SessionSummary => "UpgradeToP2p";
     unit   disconnect() -> () => "Disconnect";
-    unit   set_clipboard_enabled(enabled: bool) -> () => "SetClipboardEnabled";
-    unit   send_clipboard_text(text: &str) -> () => "SendClipboardText";
+    unit   set_auto_connect_last(enabled: bool) -> () => "SetAutoConnectLast";
+    unit   set_clipboard_enabled(enabled: bool) -> () => "SetClipboardEnabled";    unit   send_clipboard_text(text: &str) -> () => "SendClipboardText";
     json   clipboard_history() -> Vec<ClipboardHistoryEntry> => "GetClipboardHistory";
     json   check_environment() -> EnvCheckDto => "CheckEnvironment";
     unit   trigger_ui_action(action: &str) -> () => "TriggerUiAction";

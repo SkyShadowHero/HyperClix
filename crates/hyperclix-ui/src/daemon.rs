@@ -188,6 +188,14 @@ async fn dispatch_daemon_signal(app: &AppHandle, video: &VideoServer, signal: &z
 }
 
 async fn handle_ui_action(app: &AppHandle, action: String) {
+    if action == actions::RELOAD_CONFIG {
+        let cfg = crate::config::load_config();
+        if let Some(state) = app.try_state::<crate::commands::UiState>() {
+            *state.config.lock().await = cfg.clone();
+        }
+        let _ = app.emit(events::CONFIG_UPDATED, &cfg);
+        return;
+    }
     if let Some(main_win) = app.get_webview_window("main") {
         let _ = main_win.unminimize();
         let _ = main_win.show();

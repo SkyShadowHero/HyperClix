@@ -160,6 +160,7 @@ pub(crate) struct DaemonState {
     pub notify_on_receive: bool,
     pub language: String,
     pub theme: String,
+    pub auto_connect_last: bool,
     pub shutdown_tx: watch::Sender<bool>,
     pub tray: Option<ksni::Handle<HyperClixTray>>,
     pub clipboard_history: VecDeque<ClipboardHistoryEntry>,
@@ -180,6 +181,31 @@ pub(crate) fn load_daemon_settings_from(path: &std::path::Path) -> DaemonSetting
         .ok()
         .and_then(|raw| serde_json::from_str(&raw).ok())
         .unwrap_or_default()
+}
+
+/// Persist a daemon-owned preference back into the shared config file. The UI
+/// owns the full `AppConfig`, so we merge a single key into the existing JSON
+/// (preserving every other field) instead of rewriting the whole document.
+pub(crate) fn persist_auto_connect_last(enabled: bool) {
+    let path = paths::config_path();
+    let mut value: serde_json::Value = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
+    if !value.is_object() {
+        value = serde_json::json!({});
+    }
+    value["auto_connect_last"] = serde_json::json!(enabled);
+    match serde_json::to_string_pretty(&value) {
+        Ok(json) => {
+            if let Err(err) = std::fs::write(&path, json.as_bytes()) {
+                tracing::warn!(
+                    "[hyperclixd] failed to persist auto_connect_last: {err:#}"
+                );
+            }
+        }
+        Err(err) => tracing::warn!("[hyperclixd] failed to serialize config: {err:#}"),
+    }
 }
 
 pub(crate) fn resolve_received_dir(raw: &str) -> anyhow::Result<PathBuf> {
@@ -217,6 +243,7 @@ impl DaemonState {
                 notify_on_receive: cfg.notify_on_receive,
                 language: i18n::resolve_locale(&cfg.language),
                 theme: cfg.theme,
+                auto_connect_last: cfg.auto_connect_last,
                 shutdown_tx,
                 tray: None,
                 clipboard_history: VecDeque::new(),
@@ -343,6 +370,23 @@ impl HyperClixDaemon {
         }
     }
 
+    /// Toggle the auto-connect preference from the tray. Persists the shared
+    /// config, refreshes the tray checkbox, and asks a running UI to reload so
+    /// its Settings view stays in sync.
+    pub(crate) async fn set_auto_connect_last_pref(&self, enabled: bool) {
+        {
+            let mut st = self.state.lock().await;
+            st.auto_connect_last = enabled;
+        }
+        persist_auto_connect_last(enabled);
+        let tray = self.state.lock().await.tray.clone();
+        if let Some(tray) = tray {
+            tray.update(move |t| t.set_auto_connect_last(enabled)).await;
+        }
+        self.emit_ui_action(hyperclix_ipc::actions::RELOAD_CONFIG)
+            .await;
+    }
+
     pub(crate) async fn cleanup_login(&self) {
         let staging = {
             let mut st = self.state.lock().await;
@@ -453,6 +497,7 @@ impl HyperClixDaemon {
         let resolved_lang = i18n::resolve_locale(&settings.language);
         let lang = settings.language;
         let theme = settings.theme;
+        let auto_connect_last = settings.auto_connect_last;
         let tray = {
             let mut st = self.state.lock().await;
             let next = ReceiveSettings {
@@ -467,12 +512,17 @@ impl HyperClixDaemon {
             st.language = resolved_lang;
             let theme_changed = st.theme != theme;
             st.theme = theme.clone();
-            (lang_changed || theme_changed).then(|| st.tray.clone()).flatten()
+            let auto_changed = st.auto_connect_last != auto_connect_last;
+            st.auto_connect_last = auto_connect_last;
+            (lang_changed || theme_changed || auto_changed)
+                .then(|| st.tray.clone())
+                .flatten()
         };
         if let Some(tray) = tray {
             tray.update(move |t| {
                 t.set_language(&lang);
                 t.set_theme(&theme);
+                t.set_auto_connect_last(auto_connect_last);
             })
             .await;
         }

@@ -13,6 +13,8 @@ pub use client::{DAEMON_RPC_CONTRACT, DaemonClient};
 pub mod actions {
     pub const SHOW: &str = "show";
     pub const OPEN_DESKTOP: &str = "open_desktop";
+    /// Ask the UI to reload `config.json` after the daemon changed a shared setting.
+    pub const RELOAD_CONFIG: &str = "reload_config";
 }
 
 /// Media stream format hints passed from `hyperclixd` to `hyperclix-ui` / `hyperclix-media`.
@@ -98,6 +100,8 @@ pub struct DaemonSettings {
     /// `"system"` | `"dark"` | `"light"`; also selects the system tray icon variant.
     #[cfg_attr(feature = "ts-export", ts(type = "'system' | 'dark' | 'light'"))]
     pub theme: String,
+    /// Whether the daemon should reconnect the last device automatically on startup.
+    pub auto_connect_last: bool,
 }
 
 impl Default for DaemonSettings {
@@ -108,6 +112,7 @@ impl Default for DaemonSettings {
             notify_on_receive: true,
             language: "auto".into(),
             theme: "system".into(),
+            auto_connect_last: false,
         }
     }
 }

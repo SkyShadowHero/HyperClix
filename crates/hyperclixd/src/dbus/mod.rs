@@ -36,6 +36,11 @@ impl HyperClixDaemon {
         self.apply_daemon_settings(settings).await
     }
 
+    async fn set_auto_connect_last(&self, enabled: bool) -> fdo::Result<()> {
+        self.set_auto_connect_last_pref(enabled).await;
+        Ok(())
+    }
+
     async fn shutdown(&self) {
         self.request_shutdown().await;
     }

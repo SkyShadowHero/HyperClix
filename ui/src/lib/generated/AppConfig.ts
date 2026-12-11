@@ -26,4 +26,8 @@ app_window_sizes: Record<string, [number, number]>, received_dir: string, receiv
 /**
  * `"system"` | `"dark"` | `"light"`; also selects the system tray icon variant.
  */
-theme: 'system' | 'dark' | 'light', };
+theme: 'system' | 'dark' | 'light', 
+/**
+ * Whether the daemon should reconnect the last device automatically on startup.
+ */
+auto_connect_last: boolean, };

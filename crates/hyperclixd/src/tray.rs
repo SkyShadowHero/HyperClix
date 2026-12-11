@@ -16,6 +16,7 @@ pub(crate) struct HyperClixTray {
     locale: String,
     theme: String,
     system_dark: bool,
+    auto_connect_last: bool,
     runtime: tokio::runtime::Handle,
 }
 
@@ -25,9 +26,9 @@ impl HyperClixTray {
         bus: &Connection,
     ) -> Option<ksni::Handle<Self>> {
         let summary = daemon.build_session_summary().await;
-        let (locale, theme) = {
+        let (locale, theme, auto_connect_last) = {
             let st = daemon.state.lock().await;
-            (st.language.clone(), st.theme.clone())
+            (st.language.clone(), st.theme.clone(), st.auto_connect_last)
         };
         let tray = Self {
             daemon,
@@ -35,6 +36,7 @@ impl HyperClixTray {
             locale,
             theme,
             system_dark: true,
+            auto_connect_last,
             runtime: tokio::runtime::Handle::current(),
         };
         match tray.assume_sni_available(true).spawn().await {
@@ -67,6 +69,10 @@ impl HyperClixTray {
 
     pub(crate) fn set_system_dark(&mut self, dark: bool) {
         self.system_dark = dark;
+    }
+
+    pub(crate) fn set_auto_connect_last(&mut self, enabled: bool) {
+        self.auto_connect_last = enabled;
     }
 
     fn resolved_dark(&self) -> bool {
@@ -170,6 +176,22 @@ impl Tray for HyperClixTray {
             MenuItem::Standard(StandardItem {
                 label: self.t("tray.openApp").into(),
                 activate: Box::new(|this: &mut Self| this.spawn_ui(actions::SHOW)),
+                ..Default::default()
+            }),
+            MenuItem::Checkmark(CheckmarkItem {
+                label: self.t("tray.autoConnectLast").into(),
+                checked: self.auto_connect_last,
+                activate: Box::new(|this: &mut Self| {
+                    let target = !this.auto_connect_last;
+                    this.auto_connect_last = target;
+                    let daemon = this.daemon.clone();
+                    this.runtime.spawn(async move {
+                        daemon.set_auto_connect_last_pref(target).await;
+                        if target {
+                            daemon.auto_connect_last().await;
+                        }
+                    });
+                }),
                 ..Default::default()
             }),
             MenuItem::Standard(StandardItem {

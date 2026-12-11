@@ -191,6 +191,7 @@ mod tests {
                 notify_on_receive: false,
                 language: "zh-CN".into(),
                 theme: "dark".into(),
+                auto_connect_last: false,
             }
         );
 

@@ -135,6 +135,16 @@ async fn main() -> Result<()> {
         daemon.state.lock().await.tray = Some(handle);
     }
 
+    // Give the daemon (BLE/LAN stacks + account identity) a moment to settle,
+    // then reconnect the remembered device when the user enabled auto-connect.
+    {
+        let auto_daemon = daemon.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            auto_daemon.auto_connect_last().await;
+        });
+    }
+
     tracing::info!(
         "[hyperclixd] online on Session D-Bus name={DAEMON_BUS_NAME} path={DAEMON_OBJECT_PATH}"
     );
