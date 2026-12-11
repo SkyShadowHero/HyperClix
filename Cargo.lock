@@ -2156,6 +2156,8 @@ dependencies = [
  "hex",
  "hyperclix-ipc",
  "libc",
+ "netlink-packet-core",
+ "netlink-sys",
  "rand 0.8.8",
  "rtnetlink",
  "serde",
