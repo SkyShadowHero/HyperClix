@@ -364,10 +364,40 @@ impl HyperClixDaemon {
         }
         if connected {
             tracing::info!("[hyperclixd] auto-connected to last device");
+            self.apply_auto_connect_defaults().await;
         } else {
             tracing::info!(
                 "[hyperclixd] auto-connect could not reach last device; leaving it remembered"
             );
+        }
+    }
+
+    /// UI-only "on connect" switches are normally applied by the Tauri connect
+    /// commands. Auto-connect runs inside the daemon, so apply them here too.
+    async fn apply_auto_connect_defaults(&self) {
+        let (relay, clipboard) = std::fs::read_to_string(paths::config_path())
+            .ok()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+            .map(|v| {
+                (
+                    v.get("auto_enable_relay")
+                        .and_then(|b| b.as_bool())
+                        .unwrap_or(true),
+                    v.get("auto_enable_clipboard")
+                        .and_then(|b| b.as_bool())
+                        .unwrap_or(true),
+                )
+            })
+            .unwrap_or((true, true));
+        if clipboard {
+            if let Err(err) = self.apply_clipboard_enabled(true).await {
+                tracing::warn!("[hyperclixd] auto-enable clipboard failed: {err:#}");
+            }
+        }
+        if relay {
+            if let Err(err) = self.apply_relay_enabled(true).await {
+                tracing::warn!("[hyperclixd] auto-enable relay failed: {err:#}");
+            }
         }
     }
 
