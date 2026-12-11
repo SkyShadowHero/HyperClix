@@ -95,6 +95,9 @@ pub struct DaemonSettings {
     pub received_flat: bool,
     pub notify_on_receive: bool,
     pub language: String,
+    /// `"system"` | `"dark"` | `"light"`; also selects the system tray icon variant.
+    #[cfg_attr(feature = "ts-export", ts(type = "'system' | 'dark' | 'light'"))]
+    pub theme: String,
 }
 
 impl Default for DaemonSettings {
@@ -104,6 +107,7 @@ impl Default for DaemonSettings {
             received_flat: true,
             notify_on_receive: true,
             language: "auto".into(),
+            theme: "system".into(),
         }
     }
 }

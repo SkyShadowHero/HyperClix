@@ -141,7 +141,7 @@ fn load_daemon_settings_from_parses_temp_json() {
     let def = load_daemon_settings_from(&path);
     assert_eq!(def, DaemonSettings::default());
 
-    // Valid custom received_dir + extra UI-only fields ignored
+    // Valid settings + theme field shared with the UI
     std::fs::write(
         &path,
         r#"{"theme":"dark","received_dir":"/tmp/my-mishare-inbox","language":"zh-CN"}"#,
@@ -155,6 +155,7 @@ fn load_daemon_settings_from_parses_temp_json() {
     assert!(loaded.received_flat);
     assert!(loaded.notify_on_receive);
     assert_eq!(loaded.language, "zh-CN");
+    assert_eq!(loaded.theme, "dark");
 
     // Whitespace-padded path -> trimmed
     std::fs::write(&path, r#"{"received_dir":"  /tmp/trimmed-inbox  "}"#).unwrap();

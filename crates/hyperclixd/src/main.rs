@@ -131,7 +131,7 @@ async fn main() -> Result<()> {
         }
     });
 
-    if let Some(handle) = tray::HyperClixTray::spawn(daemon.clone()).await {
+    if let Some(handle) = tray::HyperClixTray::spawn(daemon.clone(), &bus).await {
         daemon.state.lock().await.tray = Some(handle);
     }
 

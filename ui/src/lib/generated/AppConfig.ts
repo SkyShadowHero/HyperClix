@@ -3,10 +3,6 @@ import type { LastDeviceConfig } from "./LastDeviceConfig";
 
 export type AppConfig = { eula_accepted: boolean, onboarding_completed: boolean, 
 /**
- * `"system"` | `"dark"` | `"light"`
- */
-theme: 'system' | 'dark' | 'light', 
-/**
  * Blur the translucent shell behind the sidebar and window chrome (Wayland).
  */
 background_blur: boolean, device_name: string, preferred_wifi_iface: string, preferred_lan_ip: string, auto_enable_clipboard: boolean, auto_enable_relay: boolean, auto_open_phone_mirror: boolean, audio_enabled: boolean, audio_device: string, hw_decode_enabled: boolean, v4l2_enabled: boolean, v4l2_device: string, 
@@ -26,4 +22,8 @@ last_device: LastDeviceConfig | null,
 /**
  * Last user-resized canvas dimensions per Android package (`package -> (width, height)`).
  */
-app_window_sizes: Record<string, [number, number]>, received_dir: string, received_flat: boolean, notify_on_receive: boolean, language: string, };
+app_window_sizes: Record<string, [number, number]>, received_dir: string, received_flat: boolean, notify_on_receive: boolean, language: string, 
+/**
+ * `"system"` | `"dark"` | `"light"`; also selects the system tray icon variant.
+ */
+theme: 'system' | 'dark' | 'light', };

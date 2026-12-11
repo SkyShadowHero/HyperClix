@@ -159,6 +159,7 @@ pub(crate) struct DaemonState {
     pub receive: watch::Sender<ReceiveSettings>,
     pub notify_on_receive: bool,
     pub language: String,
+    pub theme: String,
     pub shutdown_tx: watch::Sender<bool>,
     pub tray: Option<ksni::Handle<HyperClixTray>>,
     pub clipboard_history: VecDeque<ClipboardHistoryEntry>,
@@ -215,6 +216,7 @@ impl DaemonState {
                 receive,
                 notify_on_receive: cfg.notify_on_receive,
                 language: i18n::resolve_locale(&cfg.language),
+                theme: cfg.theme,
                 shutdown_tx,
                 tray: None,
                 clipboard_history: VecDeque::new(),
@@ -449,6 +451,8 @@ impl HyperClixDaemon {
         }
 
         let resolved_lang = i18n::resolve_locale(&settings.language);
+        let lang = settings.language;
+        let theme = settings.theme;
         let tray = {
             let mut st = self.state.lock().await;
             let next = ReceiveSettings {
@@ -461,11 +465,16 @@ impl HyperClixDaemon {
             st.notify_on_receive = settings.notify_on_receive;
             let lang_changed = st.language != resolved_lang;
             st.language = resolved_lang;
-            lang_changed.then(|| st.tray.clone()).flatten()
+            let theme_changed = st.theme != theme;
+            st.theme = theme.clone();
+            (lang_changed || theme_changed).then(|| st.tray.clone()).flatten()
         };
         if let Some(tray) = tray {
-            let lang = settings.language;
-            tray.update(move |t| t.set_language(&lang)).await;
+            tray.update(move |t| {
+                t.set_language(&lang);
+                t.set_theme(&theme);
+            })
+            .await;
         }
         Ok(())
     }

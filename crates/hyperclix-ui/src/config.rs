@@ -26,9 +26,6 @@ pub(crate) struct LastDeviceConfig {
 pub(crate) struct AppConfig {
     pub eula_accepted: bool,
     pub onboarding_completed: bool,
-    /// `"system"` | `"dark"` | `"light"`
-    #[cfg_attr(feature = "ts-export", ts(type = "'system' | 'dark' | 'light'"))]
-    pub theme: String,
     /// Blur the translucent shell behind the sidebar and window chrome (Wayland).
     pub background_blur: bool,
     #[serde(flatten)]
@@ -61,7 +58,6 @@ impl Default for AppConfig {
         Self {
             eula_accepted: false,
             onboarding_completed: false,
-            theme: "system".into(),
             background_blur: false,
             daemon: DaemonSettings::default(),
             device_name: default_hostname(),
@@ -88,6 +84,7 @@ impl AppConfig {
         DaemonSettings {
             received_dir: self.daemon.received_dir.trim().to_owned(),
             language: self.daemon.language.trim().to_owned(),
+            theme: self.daemon.theme.clone(),
             ..self.daemon
         }
     }
@@ -150,7 +147,6 @@ mod tests {
         let mut cfg = AppConfig {
             eula_accepted: true,
             onboarding_completed: true,
-            theme: "dark".into(),
             device_name: "Linux Workstation".into(),
             hw_decode_enabled: false,
             viewer_right_click_back: true,
@@ -182,7 +178,7 @@ mod tests {
             "notify_on_receive": false
         }"#;
         let cfg: AppConfig = serde_json::from_str(legacy).unwrap();
-        assert_eq!(cfg.theme, "dark");
+        assert_eq!(cfg.daemon.theme, "dark");
         assert_eq!(cfg.daemon.language, "  zh-CN  ");
         assert_eq!(cfg.daemon.received_dir, "  ~/Downloads/Phone  ");
         assert!(!cfg.daemon.received_flat);
@@ -194,11 +190,13 @@ mod tests {
                 received_flat: false,
                 notify_on_receive: false,
                 language: "zh-CN".into(),
+                theme: "dark".into(),
             }
         );
 
         let partial: AppConfig = serde_json::from_str(r#"{"theme":"light"}"#).unwrap();
-        assert_eq!(partial.daemon, DaemonSettings::default());
+        assert_eq!(partial.daemon.theme, "light");
+        assert_eq!(partial.daemon.language, "auto");
 
         let serialized: serde_json::Value = serde_json::to_value(&cfg).unwrap();
         assert!(serialized.get("daemon").is_none());
